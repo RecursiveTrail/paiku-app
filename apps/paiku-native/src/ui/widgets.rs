@@ -423,6 +423,24 @@ pub fn doc_tab_button(
     Retained::into_super(tab)
 }
 
+/// New-tab control. The plus is drawn in the center of the folder-tab box.
+/// There is no resting disc; hover is a rounded square.
+pub fn add_tab_button(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSButton> {
+    let btn = AddTabButton::create(mtm, frame);
+    Retained::into_super(btn)
+}
+
+pub fn style_add_tab_button(btn: &NSButton, ink: Rgb, hover_fill: Rgb) {
+    if let Some(add) = as_add_tab(btn) {
+        add.note_colors(ink, hover_fill);
+    }
+}
+
+fn as_add_tab(btn: &NSButton) -> Option<&AddTabButton> {
+    let obj = unsafe { &*(btn as *const NSButton as *const AnyObject) };
+    obj.downcast_ref::<AddTabButton>()
+}
+
 /// Icon-only chrome button (SF Symbol). Falls back to a short title if the symbol is missing.
 pub fn icon_button(
     mtm: MainThreadMarker,
@@ -804,6 +822,159 @@ impl DocTab {
             for area in areas.iter() {
                 let _: () = msg_send![view, removeTrackingArea: &*area];
             }
+            let opts = objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
+                | objc2_app_kit::NSTrackingAreaOptions::ActiveInActiveApp
+                | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect;
+            let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                view.bounds(),
+                opts,
+                Some(self),
+                None,
+            );
+            let _: () = msg_send![view, addTrackingArea: &*area];
+        }
+    }
+}
+
+struct AddTabIvars {
+    hovering: Cell<bool>,
+    ink: Cell<Rgb>,
+    hover_fill: Cell<Rgb>,
+}
+
+define_class!(
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuAddTabButton"]
+    #[ivars = AddTabIvars]
+    struct AddTabButton;
+
+    unsafe impl NSObjectProtocol for AddTabButton {}
+
+    impl AddTabButton {
+        #[unsafe(method(isOpaque))]
+        fn is_opaque(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let bounds = unsafe { self.view().bounds() };
+            unsafe {
+                NSRectFillUsingOperation(bounds, NSCompositingOperation::Clear);
+            }
+            if self.ivars().hovering.get() {
+                let chip = super::tab_layout::plus_hover_chip(bounds.size.width, bounds.size.height);
+                let rect = NSRect::new(
+                    NSPoint::new(bounds.origin.x + chip.x, bounds.origin.y + chip.y),
+                    NSSize::new(chip.side, chip.side),
+                );
+                let path = unsafe {
+                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                        rect,
+                        chip.radius,
+                        chip.radius,
+                    )
+                };
+                self.ivars().hover_fill.get().ns_color().setFill();
+                path.fill();
+            }
+            let glyph = super::tab_layout::plus_glyph(bounds.size.width, bounds.size.height);
+            let cx = bounds.origin.x + glyph.cx;
+            let cy = bounds.origin.y + glyph.cy;
+            let path = NSBezierPath::bezierPath();
+            path.moveToPoint(NSPoint::new(cx - glyph.arm, cy));
+            path.lineToPoint(NSPoint::new(cx + glyph.arm, cy));
+            path.moveToPoint(NSPoint::new(cx, cy - glyph.arm));
+            path.lineToPoint(NSPoint::new(cx, cy + glyph.arm));
+            unsafe {
+                path.setLineWidth(glyph.weight);
+                // NSLineCapStyleRound = 1. Round caps keep the plus optically centered.
+                let _: () = msg_send![&*path, setLineCapStyle: 1i64];
+            }
+            self.ivars().ink.get().ns_color().setStroke();
+            path.stroke();
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.ivars().hovering.set(true);
+            unsafe {
+                self.view().setNeedsDisplay(true);
+            }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().hovering.set(false);
+            unsafe {
+                self.view().setNeedsDisplay(true);
+            }
+        }
+    }
+);
+
+impl AddTabButton {
+    fn create(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(AddTabIvars {
+            hovering: Cell::new(false),
+            ink: Cell::new(Rgb {
+                r: 0.27,
+                g: 0.27,
+                b: 0.29,
+            }),
+            hover_fill: Cell::new(Rgb {
+                r: 0.92,
+                g: 0.91,
+                b: 0.91,
+            }),
+        });
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        unsafe {
+            this.setTitle(&NSString::from_str(""));
+            this.setBezelStyle(NSBezelStyle::Inline);
+            this.setBordered(false);
+            let _: () = msg_send![&*this, setFocusRingType: 1u64];
+            let _: () = msg_send![&*this, setToolTip: &*NSString::from_str("New Terminal Tab")];
+            let cell: *mut AnyObject = msg_send![&*this, cell];
+            if !cell.is_null() {
+                let _: () = msg_send![cell, setDrawsBackground: false];
+            }
+            this.view().setWantsLayer(true);
+            let layer: Option<&AnyObject> = msg_send![this.view(), layer];
+            if let Some(layer) = layer {
+                let clear = NSColor::clearColor();
+                let cg: Option<&CgColor> = msg_send![&*clear, CGColor];
+                let _: () = msg_send![layer, setBackgroundColor: cg];
+                let _: () = msg_send![layer, setCornerRadius: 0.0_f64];
+                let _: () = msg_send![layer, setMasksToBounds: false];
+            }
+        }
+        this.install_tracking();
+        this
+    }
+
+    fn view(&self) -> &NSView {
+        unsafe { &*(self as *const Self as *const NSView) }
+    }
+
+    fn note_colors(&self, ink: Rgb, hover_fill: Rgb) {
+        self.ivars().ink.set(ink);
+        self.ivars().hover_fill.set(hover_fill);
+        unsafe {
+            self.view().setNeedsDisplay(true);
+        }
+    }
+
+    fn install_tracking(&self) {
+        let view = self.view();
+        unsafe {
             let opts = objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
                 | objc2_app_kit::NSTrackingAreaOptions::ActiveInActiveApp
                 | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect;

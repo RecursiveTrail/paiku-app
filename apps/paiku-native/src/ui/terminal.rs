@@ -16,9 +16,10 @@ use crate::ui::tokens;
 use crate::ui::tab_layout::{self, TabCloseCmd};
 use crate::ui::widgets::{
     apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, chrome_button,
-    configure_scroll_no_hscroll, configure_wrapping_text_view, doc_tab_button, hstrip,
-    hstrip_document, icon_button, paint_cream, paint_pill, paint_rgb, rounded_button,
-    set_hstrip_offset, style_session_tab, tint_chrome_button,
+    add_tab_button, configure_scroll_no_hscroll, configure_wrapping_text_view, doc_tab_button,
+    hairline, hstrip, hstrip_document, icon_button, paint_cream, paint_pill, paint_rgb,
+    rounded_button,
+    set_hstrip_offset, style_add_tab_button, style_session_tab, tint_chrome_button,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -52,6 +53,8 @@ pub struct TerminalController {
     preview: Retained<NSTextView>,
     toolbar: Retained<NSView>,
     tab_bar: Retained<NSView>,
+    /// 1pt rule between the session strip and the tree | editor | terminal row.
+    session_rule: Retained<NSView>,
     tab_scroll: Retained<NSScrollView>,
     tab_doc: Retained<NSView>,
     tree_bg: Retained<NSView>,
@@ -146,6 +149,15 @@ impl TerminalController {
             v.setClipsToBounds(true);
             v
         };
+        let session_rule = hairline(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 1.0)),
+            crate::ui::theme::Rgb {
+                r: 0xC7 as f64 / 255.0,
+                g: 0xC6 as f64 / 255.0,
+                b: 0xCA as f64 / 255.0,
+            },
+        );
         let tab_scroll = hstrip(
             mtm,
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 32.0)),
@@ -244,18 +256,10 @@ impl TerminalController {
         );
         let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 28.0)));
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
-        let btn_add_tab = icon_button(
+        let btn_add_tab = add_tab_button(
             mtm,
-            "plus",
-            "New Terminal Tab",
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 28.0)),
         );
-        let quiet = crate::ui::theme::Rgb {
-            r: tokens::CREAM_DARK_R,
-            g: tokens::CREAM_DARK_G,
-            b: tokens::CREAM_DARK_B,
-        };
-        paint_pill(btn_add_tab.as_ref(), quiet, 28.0);
         let btn_open_file = rounded_button(mtm, "Open", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
         let btn_copy_path = rounded_button(mtm, "Copy Path", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(88.0, 24.0)));
         let btn_copy_abs = rounded_button(mtm, "Copy Abs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 24.0)));
@@ -303,6 +307,7 @@ impl TerminalController {
             root.addSubview(split_preview.ns());
             root.addSubview(&panes);
             root.addSubview(&status);
+            root.addSubview(&session_rule);
 
             toolbar.addSubview(&btn_prefs);
             toolbar.addSubview(&btn_open);
@@ -322,6 +327,7 @@ impl TerminalController {
             preview,
             toolbar,
             tab_bar,
+            session_rule,
             tab_scroll,
             tab_doc,
             tree_bg,
@@ -384,6 +390,7 @@ impl TerminalController {
         paint_rgb(&self.toolbar, workbench.workbench.surface_low);
         paint_rgb(&self.tab_bar, workbench.workbench.surface);
         paint_rgb(&self.tab_doc, workbench.workbench.surface);
+        paint_rgb(&self.session_rule, workbench.workbench.outline_or_line());
         // File tabs are the top of the editor column: the strip matches the editor.
         paint_rgb(&self.preview_tab_bar, editor.editor.background);
         paint_rgb(&self.preview_tab_doc, editor.editor.background);
@@ -614,6 +621,11 @@ impl TerminalController {
                 NSPoint::new(0.0, rows.session_y),
                 NSSize::new(w, rows.session_h),
             ));
+            self.session_rule.setFrame(NSRect::new(
+                NSPoint::new(0.0, tab_layout::session_body_rule_y(rows.session_y)),
+                NSSize::new(w, 1.0),
+            ));
+            self.root.addSubview(&self.session_rule);
 
             // Folder name + Collapse/Expand above the outline, same top as the
             // preview tabs and the terminal grid.
@@ -1119,8 +1131,7 @@ impl TerminalController {
     }
 
     fn doc_tab_origin(bar_h: f64) -> (f64, f64) {
-        let h = (bar_h - 4.0).max(24.0).min(bar_h.max(24.0));
-        (0.0, h)
+        tab_layout::folder_tab_box(bar_h)
     }
 
     fn clear_subviews(view: &NSView) {
@@ -1242,7 +1253,7 @@ impl TerminalController {
     }
 
     fn apply_session_strip_layout(&self, layout: &tab_layout::StripLayout, bar_h: f64) {
-        let (_, tab_h) = Self::doc_tab_origin(bar_h);
+        let (tab_y, tab_h) = Self::doc_tab_origin(bar_h);
         unsafe {
             self.tab_doc.setFrame(NSRect::new(
                 NSPoint::new(0.0, 0.0),
@@ -1255,17 +1266,18 @@ impl TerminalController {
             if let Some(plus_x) = layout.plus_x {
                 let plus = layout.plus_w.max(28.0);
                 self.btn_add_tab.setFrame(NSRect::new(
-                    NSPoint::new(plus_x, ((bar_h - plus) * 0.5).max(0.0)),
-                    NSSize::new(plus, plus),
+                    NSPoint::new(plus_x, tab_y),
+                    NSSize::new(plus, tab_h),
                 ));
             }
         }
-        let quiet = {
-            let prefs = terminal_prefs::load_prefs();
-            let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
-            wb.workbench.surface_high
-        };
-        paint_pill(self.btn_add_tab.as_ref(), quiet, layout.plus_w.max(28.0));
+        let prefs = terminal_prefs::load_prefs();
+        let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
+        style_add_tab_button(
+            &self.btn_add_tab,
+            wb.workbench.ink_muted,
+            wb.workbench.surface_high,
+        );
         set_hstrip_offset(&self.tab_scroll, layout.scroll_offset);
     }
 

@@ -113,6 +113,55 @@ pub fn session_tab_width(title_chars: usize, badge_w: f64) -> f64 {
 pub const PREVIEW_TAB_W: f64 = 128.0;
 pub const PLUS_W: f64 = 28.0;
 
+/// Vertical box of a folder tab inside the strip.
+/// The tab sits on the bottom; 4pt stays clear above the rounded top.
+pub fn folder_tab_box(bar_h: f64) -> (f64, f64) {
+    let bar_h = bar_h.max(0.0);
+    let h = (bar_h - 4.0).clamp(24.0, bar_h.max(24.0));
+    (0.0, h)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlusGlyph {
+    pub cx: f64,
+    pub cy: f64,
+    /// Half-length of each stroke. The drawn span is `2 * arm`.
+    pub arm: f64,
+    pub weight: f64,
+}
+
+/// Plus stroke centered in the new-tab control. The span stays near the 14pt
+/// close mark and inside the control.
+pub fn plus_glyph(width: f64, height: f64) -> PlusGlyph {
+    let arm = 5.5_f64.min(width * 0.28).min(height * 0.28).max(3.0);
+    PlusGlyph {
+        cx: width * 0.5,
+        cy: height * 0.5,
+        arm,
+        weight: 1.35,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlusHoverChip {
+    pub x: f64,
+    pub y: f64,
+    pub side: f64,
+    pub radius: f64,
+}
+
+/// Hover affordance: a rounded square centered on the tab box.
+/// Radius stays under half the side, so it is not a circle.
+pub fn plus_hover_chip(width: f64, height: f64) -> PlusHoverChip {
+    let side = 22.0_f64.min(width - 4.0).min(height - 4.0).max(16.0);
+    PlusHoverChip {
+        x: (width - side) * 0.5,
+        y: (height - side) * 0.5,
+        side,
+        radius: 6.0_f64.min(side * 0.3),
+    }
+}
+
 /// `kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner`.
 /// Visual top when the layer's `geometryFlipped` is true.
 pub const TAB_CORNERS_MIN_Y: u64 = (1 << 0) | (1 << 1);
@@ -197,6 +246,12 @@ pub struct TerminalRows {
     pub body_h: f64,
     pub column_header_y: f64,
     pub column_header_h: f64,
+}
+
+/// Y of the 1pt rule under the session strip. It sits on the body side of
+/// the shared edge, so the folder tabs stay intact and the line still touches them.
+pub fn session_body_rule_y(session_y: f64) -> f64 {
+    (session_y - 1.0).max(0.0)
 }
 
 pub fn terminal_rows(root_h: f64, tab_h: f64) -> TerminalRows {
@@ -342,6 +397,23 @@ mod tests {
     }
 
     #[test]
+    fn plus_shares_the_folder_tab_box_and_is_not_a_circle() {
+        let (tab_y, tab_h) = folder_tab_box(30.0);
+        assert!((tab_y - 0.0).abs() < 0.01);
+        assert!((tab_h - 26.0).abs() < 0.01);
+        let glyph = plus_glyph(PLUS_W, tab_h);
+        assert!((glyph.cx - PLUS_W * 0.5).abs() < 0.01);
+        assert!((glyph.cy - tab_h * 0.5).abs() < 0.01);
+        // A 28pt circle centered in the 30pt strip would sit at y = 15.
+        let circle_center = (30.0 - PLUS_W) * 0.5 + PLUS_W * 0.5;
+        assert!((tab_y + glyph.cy - circle_center).abs() > 1.0);
+        let chip = plus_hover_chip(PLUS_W, tab_h);
+        assert!(chip.radius < chip.side * 0.5);
+        assert!((chip.x + chip.side * 0.5 - PLUS_W * 0.5).abs() < 0.01);
+        assert!((chip.y + chip.side * 0.5 - tab_h * 0.5).abs() < 0.01);
+    }
+
+    #[test]
     fn fitting_strip_does_not_scroll_and_plus_follows_last_tab() {
         let widths = vec![92.0, 100.0, 92.0];
         let layout = layout_strip(800.0, &widths, 4.0, 8.0, Some(PLUS_W), Some(0));
@@ -433,5 +505,9 @@ mod tests {
         assert!(rows.column_header_y + rows.column_header_h <= rows.session_y + 0.01);
         assert!((rows.column_header_y + rows.column_header_h - rows.body_h).abs() < 0.01);
         assert!((rows.column_header_h - 30.0).abs() < 0.01);
+        let rule_y = session_body_rule_y(rows.session_y);
+        assert!((rule_y + 1.0 - rows.session_y).abs() < 0.01);
+        assert!(rule_y + 1.0 <= rows.body_y + rows.body_h + 0.01);
+        assert!(rule_y >= rows.body_y);
     }
 }

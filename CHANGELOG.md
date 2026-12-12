@@ -4,6 +4,15 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.26] - 2026-12-12
+
+### Fixed
+
+- The new-tab plus sits in line with the session tabs. It has no circular background. Hover shows a small rounded square, and the glyph stays centered.
+- A hairline separates the terminal tab strip from the file tree, editor, and terminal.
+
+Pack format: **unchanged**.
+
 ## [0.4.25] - 2026-12-12
 
 ### Fixed
