@@ -2,7 +2,7 @@
 //! Layout matches prior workbench: Prefs|Tree|Open…|Clear + workspace; tabs +/×.
 //! Path refs come from preview Add to Terminal / Copy location (no tab-bar Add ref).
 //! Preview column is hidden until a file is selected. No invented footer button strip.
-//! File tree is HIG `NSOutlineView` inset list (see `file_tree`).
+//! File tree is a plain `NSOutlineView` that fills the explorer column (see `file_tree`).
 
 use crate::pty_term::PtyHub;
 use crate::state::{home_cwd, AppState, TabState};
@@ -27,7 +27,7 @@ use objc2_app_kit::{
     NSButton, NSEventType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView,
     NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 use paiku_host::clipboard;
 use paiku_host::session::resume_command;
 use paiku_host::terminal_prefs::{
@@ -98,6 +98,28 @@ pub struct TerminalController {
     /// Strip the open tab menu applies to: 0 session, 1 preview. Index is 1-based.
     menu_kind: u8,
     menu_index: usize,
+}
+
+/// Editor/terminal panes fill their column. No content inset, no clip-view frame.
+fn paint_scroll_fill(scroll: &NSScrollView, rgb: crate::ui::theme::Rgb) {
+    let color = rgb.ns_color();
+    unsafe {
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&color);
+        scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
+        scroll.setContentInsets(NSEdgeInsets {
+            top: 0.0,
+            left: 0.0,
+            bottom: 0.0,
+            right: 0.0,
+        });
+        let clip: *mut AnyObject = msg_send![scroll, contentView];
+        if !clip.is_null() {
+            let _: () = msg_send![clip, setDrawsBackground: true];
+            let _: () = msg_send![clip, setBackgroundColor: &*color];
+        }
+    }
 }
 
 impl TerminalController {
@@ -361,7 +383,10 @@ impl TerminalController {
         paint_rgb(&self.root, workbench.workbench.canvas);
         paint_rgb(&self.toolbar, workbench.workbench.surface_low);
         paint_rgb(&self.tab_bar, workbench.workbench.surface);
-        paint_rgb(&self.preview_tab_bar, workbench.workbench.surface);
+        paint_rgb(&self.tab_doc, workbench.workbench.surface);
+        // File tabs are the top of the editor column: the strip matches the editor.
+        paint_rgb(&self.preview_tab_bar, editor.editor.background);
+        paint_rgb(&self.preview_tab_doc, editor.editor.background);
         apply_label_ink(&self.workspace_label, workbench.workbench.ink);
         let tree = crate::ui::file_tree::tree_chrome(workbench);
         paint_rgb(&self.tree_bg, tree.background);
@@ -370,11 +395,7 @@ impl TerminalController {
         if let Some(bg) = crate::ui::theme::Rgb::from_hex(&term_bg) {
             paint_rgb(&self.panes, bg);
         }
-        unsafe {
-            self.preview_scroll.setDrawsBackground(true);
-            self.preview_scroll
-                .setBackgroundColor(&editor.editor.background.ns_color());
-        }
+        paint_scroll_fill(&self.preview_scroll, editor.editor.background);
         apply_editor_colors(
             &self.preview,
             editor.editor.background,
@@ -497,7 +518,6 @@ impl TerminalController {
         const MIN_TREE: f64 = 140.0;
         const MIN_PREVIEW: f64 = 160.0;
         const MIN_TERM: f64 = 200.0;
-        const SPLIT_W: f64 = SPLIT_HIT_W;
         // Explorer always participates; Collapse only narrows width.
         *self.state.tree_open.lock() = true;
         if self.explorer_collapsed && kind == SPLIT_TREE {
@@ -515,12 +535,12 @@ impl TerminalController {
         let has_preview = !self.open_previews.is_empty();
         if kind == SPLIT_TREE {
             let mut tw = (self.tree_frac * w) + delta;
-            let max_tw = (w - MIN_TERM - SPLIT_W).max(MIN_TREE);
+            let max_tw = (w - MIN_TERM).max(MIN_TREE);
             tw = tw.clamp(MIN_TREE, max_tw);
             self.tree_frac = clamp_terminal_tree_frac(tw / w);
         } else if kind == SPLIT_PREVIEW && has_preview {
-            let tw = (self.tree_frac * w).clamp(MIN_TREE, w - MIN_TERM);
-            let rest = (w - tw - SPLIT_W * 2.0).max(1.0);
+            let tw = (self.tree_frac * w).clamp(MIN_TREE, (w - MIN_TERM).max(MIN_TREE));
+            let rest = (w - tw).max(1.0);
             let mut pw = (self.preview_frac_of_rest * rest) + delta;
             pw = pw.clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
             self.preview_frac_of_rest = clamp_terminal_preview_frac(pw / rest);
@@ -553,24 +573,26 @@ impl TerminalController {
         const COLLAPSED_TREE: f64 = 44.0;
         const MIN_PREVIEW: f64 = 160.0;
         const MIN_TERM: f64 = 200.0;
-        const SPLIT_W: f64 = SPLIT_HIT_W;
+        // One box: columns share edges. The 10pt splitter hit area overlays the
+        // seam; it does not reserve a gutter.
         let tw = if self.explorer_collapsed {
             COLLAPSED_TREE
         } else {
-            (w * self.tree_frac).clamp(MIN_TREE, (w - MIN_TERM - SPLIT_W).max(MIN_TREE))
+            (w * self.tree_frac).clamp(MIN_TREE, (w - MIN_TERM).max(MIN_TREE))
         };
-        let (pw, panes_x, panes_w) = if has_preview {
-            let rest = (w - tw - SPLIT_W * 2.0).max(MIN_TERM + MIN_PREVIEW);
-            let pw = (rest * self.preview_frac_of_rest)
-                .clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
-            let panes_x = tw + SPLIT_W + pw + SPLIT_W;
-            let panes_w = (w - panes_x).max(MIN_TERM);
-            (pw, panes_x, panes_w)
+        let editor_w = if has_preview {
+            let rest = (w - tw).max(MIN_TERM + MIN_PREVIEW);
+            (rest * self.preview_frac_of_rest)
+                .clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW))
         } else {
-            let panes_x = tw + SPLIT_W;
-            let panes_w = (w - panes_x).max(MIN_TERM);
-            (0.0, panes_x, panes_w)
+            0.0
         };
+        let cols = tab_layout::flush_body_columns(w, tw, editor_w);
+        let tw = cols.tree_w;
+        let pw = cols.editor_w;
+        let preview_x = cols.editor_x;
+        let panes_x = cols.term_x;
+        let panes_w = cols.term_w;
 
         unsafe {
             self.toolbar.setHidden(true);
@@ -622,7 +644,6 @@ impl TerminalController {
             self.file_tree.scroll.setHidden(false);
 
             let preview_visible = has_preview;
-            let preview_x = tw + SPLIT_W;
             let preview_tabs_h = if preview_visible {
                 rows.column_header_h
             } else {
@@ -665,12 +686,12 @@ impl TerminalController {
             let _ = preview_visible;
         }
         let tree_split_local = NSRect::new(
-            NSPoint::new(tw, body_y),
-            NSSize::new(SPLIT_W, body_h),
+            NSPoint::new((tw - SPLIT_HIT_W * 0.5).max(0.0), body_y),
+            NSSize::new(SPLIT_HIT_W, body_h),
         );
         let preview_split_local = NSRect::new(
-            NSPoint::new(tw + SPLIT_W + pw, body_y),
-            NSSize::new(SPLIT_W, body_h),
+            NSPoint::new((tw + pw - SPLIT_HIT_W * 0.5).max(0.0), body_y),
+            NSSize::new(SPLIT_HIT_W, body_h),
         );
         if self.route_visible {
             self.term_view.layout(&self.panes);
@@ -1117,6 +1138,7 @@ impl TerminalController {
         let focused = self.state.focused_tab_id.lock().clone();
         let prefs = terminal_prefs::load_prefs();
         let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
+        // Session tabs are workbench chrome. The terminal theme paints only the grid.
         let bar_h = unsafe { self.tab_bar.frame().size.height }.max(tokens::tab_h());
         let (tab_y, tab_h) = Self::doc_tab_origin(bar_h);
         let mut widths = Vec::new();
@@ -1726,7 +1748,12 @@ impl TerminalController {
         Self::clear_subviews(&self.preview_tab_doc);
         let active = self.selected_rel.clone();
         let prefs = terminal_prefs::load_prefs();
-        let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
+        let editor = crate::ui::theme::get_preset(&prefs.editor_theme_id);
+        let ed = editor.editor;
+        let idle = crate::ui::theme::editor_tab_idle(ed.background, ed.foreground);
+        let hover = crate::ui::theme::editor_tab_hover(ed.background, ed.foreground);
+        paint_rgb(&self.preview_tab_bar, ed.background);
+        paint_rgb(&self.preview_tab_doc, ed.background);
         let w = tab_layout::PREVIEW_TAB_W;
         let close_w = tokens::PREVIEW_TAB_CLOSE_W;
         let bar_h = unsafe { self.preview_tab_bar.frame().size.height }.max(tokens::tab_h());
@@ -1756,12 +1783,12 @@ impl TerminalController {
             style_session_tab(
                 &btn,
                 selected,
-                wb.workbench.ink,
-                wb.workbench.ink_muted,
-                wb.workbench.lowest,
-                wb.workbench.surface,
-                wb.workbench.surface_high,
-                wb.workbench.outline,
+                ed.foreground,
+                ed.muted,
+                ed.background,
+                idle,
+                hover,
+                ed.border,
             );
             let close_y = tab_y + ((tab_h - 18.0) * 0.5).max(0.0);
             let close_btn = doc_tab_button(
@@ -1776,11 +1803,7 @@ impl TerminalController {
             );
             tint_chrome_button(
                 &close_btn,
-                if selected {
-                    wb.workbench.ink
-                } else {
-                    wb.workbench.ink_muted
-                },
+                if selected { ed.foreground } else { ed.muted },
             );
             unsafe {
                 btn.setTag((i as isize) + 1);

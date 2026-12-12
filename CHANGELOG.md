@@ -4,6 +4,17 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.25] - 2026-12-12
+
+### Fixed
+
+- Tabs are folder tabs: rounded on the top, square along the bottom, and open into the row beneath them.
+- File-name tabs use the editor theme. A dark editor keeps a dark file-name area.
+- Session tabs use the workbench color. The terminal theme paints only the grid inside the terminal.
+- The file tree, editor, and terminal sit in one box, separated by hairlines.
+
+Pack format: **unchanged**.
+
 ## [0.4.24] - 2026-12-12
 
 ### Changed

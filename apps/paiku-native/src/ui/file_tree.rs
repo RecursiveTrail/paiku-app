@@ -1,8 +1,9 @@
-//! Workspace file tree — Apple HIG `NSOutlineView` inset source-list look (not row-button stopgap).
+//! Workspace file tree — cell-based `NSOutlineView` that fills the explorer column.
 //!
-//! Uses **Inset** style (not `SourceList`): SourceList is view-based-only on modern macOS and
-//! crashes cell-based outlines on expand. Selection actions are deferred off the
-//! `selectionDidChange:` stack so reveal/expand cannot re-enter RefCell / AppKit mid-callback.
+//! Uses **Plain** style (not `SourceList`, not `Inset`). SourceList is view-based-only
+//! and crashes cell-based outlines on expand. Inset draws a rounded card with a margin,
+//! which splits the terminal body into separate cards. Selection actions are deferred
+//! off the `selectionDidChange:` stack so reveal/expand cannot re-enter RefCell / AppKit.
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -15,7 +16,7 @@ use objc2_app_kit::{
     NSOutlineViewDelegate, NSScrollView, NSTableColumn, NSTableViewStyle, NSView,
 };
 use objc2_foundation::{
-    NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString,
+    NSEdgeInsets, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString,
 };
 use paiku_host::workspace_fs::{self, EntryKind};
 use std::cell::{Cell, RefCell};
@@ -532,6 +533,13 @@ impl FileTreePanel {
             s.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
             s.setDrawsBackground(true);
             s.setBackgroundColor(&tokens::cream());
+            s.setAutomaticallyAdjustsContentInsets(false);
+            s.setContentInsets(NSEdgeInsets {
+                top: 0.0,
+                left: 0.0,
+                bottom: 0.0,
+                right: 0.0,
+            });
             s
         };
 
@@ -553,9 +561,9 @@ impl FileTreePanel {
             o.setHeaderView(None);
             o.addTableColumn(&column);
             o.setOutlineTableColumn(Some(&column));
-            // Inset (not SourceList): SourceList requires view-based tables and can
-            // SIGABRT/crash cell-based outlines when expanding disclosure triangles.
-            o.setStyle(NSTableViewStyle::Inset);
+            // Plain (not SourceList, not Inset). SourceList crashes cell-based expand.
+            // Inset insets a rounded card; the explorer fills the column instead.
+            o.setStyle(NSTableViewStyle::Plain);
             o.setRowHeight(tokens::row_h());
             o.setAllowsMultipleSelection(false);
             o.setAllowsEmptySelection(true);

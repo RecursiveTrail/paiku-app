@@ -5,7 +5,9 @@ use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{
     define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSBezierPath, NSCursor, NSEvent, NSView};
+use objc2_app_kit::{
+    NSBezierPath, NSCompositingOperation, NSCursor, NSEvent, NSRectFillUsingOperation, NSView,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::cell::Cell;
 use std::ptr;
@@ -13,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::theme::Rgb;
 
-/// Visible + hit width (pt). Must stay ≥6; 10pt is grab-friendly over Ghostty edges.
+/// Hit width (pt). Must stay ≥6; 10pt is grab-friendly. The painted mark is a 1pt hairline.
 pub const SPLIT_HIT_W: f64 = 10.0;
 
 /// Log once per process when a drag is ignored (missing target / empty frame).
@@ -45,32 +47,19 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let bounds = self.ns().bounds();
-            let c = self.ivars().line_color.get();
-            let line = c.ns_color();
-            line.setFill();
-            let lx = ((bounds.size.width - 1.0) * 0.5).floor();
+            // Hit target stays ~10pt. Only a 1pt hairline is painted; the rest is clear
+            // so the columns underneath read as one box.
             unsafe {
-                let _: () = msg_send![
-                    objc2::class!(NSBezierPath),
-                    fillRect: NSRect::new(NSPoint::new(lx, 0.0), NSSize::new(1.0, bounds.size.height))
-                ];
+                NSRectFillUsingOperation(bounds, NSCompositingOperation::Clear);
             }
-            if bounds.size.height >= 36.0 {
-                let grab = Rgb {
-                    r: (c.r * 0.85).clamp(0.0, 1.0),
-                    g: (c.g * 0.85).clamp(0.0, 1.0),
-                    b: (c.b * 0.85).clamp(0.0, 1.0),
-                };
-                grab.ns_color().setFill();
-                let gx = ((bounds.size.width - 2.0) * 0.5).floor();
-                let gy = ((bounds.size.height - 18.0) * 0.5).floor();
-                let pill = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-                    NSRect::new(NSPoint::new(gx, gy), NSSize::new(2.0, 18.0)),
-                    1.0,
-                    1.0,
-                );
-                pill.fill();
-            }
+            let c = self.ivars().line_color.get();
+            c.ns_color().setFill();
+            let lx = ((bounds.size.width - 1.0) * 0.5).floor();
+            NSBezierPath::bezierPathWithRect(NSRect::new(
+                NSPoint::new(lx, 0.0),
+                NSSize::new(1.0, bounds.size.height),
+            ))
+            .fill();
         }
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {

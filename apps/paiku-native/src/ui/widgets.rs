@@ -8,10 +8,11 @@ use objc2::{
 // `class!` / `AnyObject` used by dock template NSImage alloc.
 use objc2_app_kit::{
     NSBezelStyle, NSBezierPath, NSButton, NSColor, NSCompositingOperation, NSEvent,
-    NSEventModifierFlags, NSFont, NSImage, NSRectFillUsingOperation, NSScrollView,
-    NSTextField, NSTextView, NSTrackingArea, NSView,
+    NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSRectFillUsingOperation,
+    NSScrollView, NSTextAlignment, NSTextField, NSTextView, NSTrackingArea, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSMutableAttributedString, NSPoint, NSRange, NSRect, NSSize, NSString};
 use std::cell::Cell;
 
 use super::colors;
@@ -164,78 +165,93 @@ pub fn pill_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retaine
     btn
 }
 
-/// Document tab: rounded top (~10pt), optional 1pt outline on the top and sides.
-/// `cornerRadius = height/2` capsules are not used here.
+/// Document tab: folder shape drawn in `DocTab::drawRect` (rounded visual top,
+/// square visual bottom, no bottom border). A layer `cornerRadius` is not used:
+/// on a geometry-flipped button layer, max-Y `maskedCorners` round the visual
+/// bottom and turn the tab into a closed chip. The mask bits are still set to
+/// the visual top (`folder_tab_masked_corners`) so a later background cannot
+/// pick the inverted pair. `cornerRadius = height/2` capsules are not used.
 pub fn paint_document_tab(view: &NSView, fill: Rgb, border: Option<Rgb>) {
-    const RADIUS: f64 = 10.0;
-    // Non-flipped AppKit layer: max-Y corners are the visual top.
-    const TOP_CORNERS: u64 = (1 << 2) | (1 << 3);
+    let _ = (fill, border);
+    hide_named_subview(view, "paiku-tab-join");
     unsafe {
         view.setWantsLayer(true);
         let layer: Option<&AnyObject> = msg_send![view, layer];
         if let Some(layer) = layer {
-            let color =
-                NSColor::colorWithCalibratedRed_green_blue_alpha(fill.r, fill.g, fill.b, 1.0);
-            let cg: Option<&CgColor> = msg_send![&*color, CGColor];
+            let clear = NSColor::clearColor();
+            let cg: Option<&CgColor> = msg_send![&*clear, CGColor];
             let _: () = msg_send![layer, setBackgroundColor: cg];
-            let _: () = msg_send![layer, setCornerRadius: RADIUS];
-            let _: () = msg_send![layer, setMaskedCorners: TOP_CORNERS];
-            let _: () = msg_send![layer, setMasksToBounds: true];
-            if let Some(b) = border {
-                let bc = NSColor::colorWithCalibratedRed_green_blue_alpha(b.r, b.g, b.b, 1.0);
-                let bcg: Option<&CgColor> = msg_send![&*bc, CGColor];
-                let _: () = msg_send![layer, setBorderColor: bcg];
-                let _: () = msg_send![layer, setBorderWidth: 1.0_f64];
-            } else {
-                let _: () = msg_send![layer, setBorderWidth: 0.0_f64];
-            }
+            let _: () = msg_send![layer, setCornerRadius: 0.0_f64];
+            let _: () = msg_send![layer, setBorderWidth: 0.0_f64];
+            let _: () = msg_send![layer, setMasksToBounds: false];
+            let _: () = msg_send![layer, setOpaque: false];
+            // NSViewBackingLayer does not answer `geometryFlipped` through the
+            // same dispatch path. The view's isFlipped matches the drawRect
+            // context, which is what actually paints the folder shape.
+            let view_flipped: bool = msg_send![view, isFlipped];
+            let corners = super::tab_layout::folder_tab_masked_corners(view_flipped);
+            let _: () = msg_send![layer, setMaskedCorners: corners];
         }
+        view.setNeedsDisplay(true);
     }
-    ensure_tab_join(view, fill, border.is_some());
 }
 
-fn ensure_tab_join(view: &NSView, fill: Rgb, show: bool) {
-    let mut found: Option<Retained<NSView>> = None;
+fn hide_named_subview(view: &NSView, ident: &str) {
     unsafe {
         for sub in view.subviews().iter() {
-            let ident: *const NSString = msg_send![&*sub, identifier];
-            if !ident.is_null() && (*ident).to_string() == "paiku-tab-join" {
-                found = Some(sub);
-                break;
+            let id: *const NSString = msg_send![&*sub, identifier];
+            if !id.is_null() && (*id).to_string() == ident {
+                sub.setHidden(true);
             }
         }
     }
-    if !show {
-        if let Some(cover) = found {
-            unsafe { cover.setHidden(true) };
-        }
-        return;
-    }
-    let bounds = unsafe { view.bounds() };
-    let cover = if let Some(cover) = found {
-        unsafe { cover.setHidden(false) };
-        cover
+}
+
+/// Folder-tab path. `view_flipped` follows `NSView::isFlipped`: y = 0 is the
+/// visual top when flipped, and the visual bottom otherwise. Only the visual
+/// top corners are rounded.
+fn folder_tab_path(bounds: NSRect, radius: f64, view_flipped: bool) -> Retained<NSBezierPath> {
+    let path = NSBezierPath::bezierPath();
+    let w = bounds.size.width.max(1.0);
+    let h = bounds.size.height.max(1.0);
+    let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+    let x = bounds.origin.x;
+    let y = bounds.origin.y;
+    if view_flipped {
+        // Visual top is min Y. Square the max-Y (visual bottom) edge.
+        path.moveToPoint(NSPoint::new(x, y + h));
+        path.lineToPoint(NSPoint::new(x, y + r));
+        path.appendBezierPathWithArcFromPoint_toPoint_radius(
+            NSPoint::new(x, y),
+            NSPoint::new(x + r, y),
+            r,
+        );
+        path.lineToPoint(NSPoint::new(x + w - r, y));
+        path.appendBezierPathWithArcFromPoint_toPoint_radius(
+            NSPoint::new(x + w, y),
+            NSPoint::new(x + w, y + r),
+            r,
+        );
+        path.lineToPoint(NSPoint::new(x + w, y + h));
     } else {
-        let mtm = MainThreadMarker::from(view);
-        let cover = unsafe {
-            let v = NSView::alloc(mtm);
-            let v: Retained<NSView> = msg_send![
-                v,
-                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(bounds.size.width, 2.0))
-            ];
-            let _: () = msg_send![&*v, setIdentifier: &*NSString::from_str("paiku-tab-join")];
-            view.addSubview(&v);
-            v
-        };
-        cover
-    };
-    unsafe {
-        cover.setFrame(NSRect::new(
-            NSPoint::new(0.0, 0.0),
-            NSSize::new(bounds.size.width.max(1.0), 2.0),
-        ));
+        // Visual top is max Y. Square the min-Y (visual bottom) edge.
+        path.moveToPoint(NSPoint::new(x, y));
+        path.lineToPoint(NSPoint::new(x, y + h - r));
+        path.appendBezierPathWithArcFromPoint_toPoint_radius(
+            NSPoint::new(x, y + h),
+            NSPoint::new(x + r, y + h),
+            r,
+        );
+        path.lineToPoint(NSPoint::new(x + w - r, y + h));
+        path.appendBezierPathWithArcFromPoint_toPoint_radius(
+            NSPoint::new(x + w, y + h),
+            NSPoint::new(x + w, y + h - r),
+            r,
+        );
+        path.lineToPoint(NSPoint::new(x + w, y));
     }
-    paint_rgb(&cover, fill);
+    path.closePath();
+    path
 }
 
 /// Selected route / session / preview document tab, or a quiet inactive tab.
@@ -561,13 +577,40 @@ pub fn apply_label_ink(field: &NSTextField, ink: Rgb) {
 pub fn tint_chrome_button(btn: &NSButton, ink: Rgb) {
     unsafe {
         btn.setContentTintColor(Some(&ink.ns_color()));
+        let title = btn.title();
+        let font = btn.font();
+        let attr = NSMutableAttributedString::initWithString(
+            NSMutableAttributedString::alloc(),
+            &title,
+        );
+        let len = attr.length();
+        if len > 0 {
+            if let Some(font) = font {
+                attr.addAttribute_value_range(NSFontAttributeName, &font, NSRange::new(0, len));
+            }
+            attr.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &*ink.ns_color(),
+                NSRange::new(0, len),
+            );
+            let style = NSMutableParagraphStyle::new();
+            style.setAlignment(NSTextAlignment::Center);
+            attr.addAttribute_value_range(
+                NSParagraphStyleAttributeName,
+                &style,
+                NSRange::new(0, len),
+            );
+        }
+        btn.setAttributedTitle(&attr);
     }
 }
 
 struct DocTabIvars {
     menu: Cell<bool>,
     preview: Cell<bool>,
+    shaped: Cell<bool>,
     selected: Cell<bool>,
+    hovering: Cell<bool>,
     idle: Cell<Rgb>,
     hover: Cell<Rgb>,
     active_fill: Cell<Rgb>,
@@ -603,17 +646,86 @@ define_class!(
             }
         }
 
-        #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) {
-            if self.ivars().selected.get() {
+        #[unsafe(method(isOpaque))]
+        fn is_opaque(&self) -> bool {
+            !self.ivars().shaped.get()
+        }
+
+        /// Layer-backed buttons skip `drawRect:` when this is true, and the cell
+        /// then paints a closed rounded rect. Folder tabs draw themselves.
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            if !self.ivars().shaped.get() {
+                unsafe {
+                    let _: () = msg_send![super(self), drawRect: dirty];
+                }
                 return;
             }
-            paint_document_tab(self.view(), self.ivars().hover.get(), None);
+            let bounds = unsafe { self.view().bounds() };
+            let flipped: bool = unsafe { msg_send![self, isFlipped] };
+            let selected = self.ivars().selected.get();
+            let fill = if selected {
+                self.ivars().active_fill.get()
+            } else if self.ivars().hovering.get() {
+                self.ivars().hover.get()
+            } else {
+                self.ivars().idle.get()
+            };
+            unsafe {
+                NSRectFillUsingOperation(bounds, NSCompositingOperation::Clear);
+            }
+            let path = folder_tab_path(bounds, 10.0, flipped);
+            fill.ns_color().setFill();
+            path.fill();
+            if selected {
+                self.ivars().outline.get().ns_color().setStroke();
+                path.setLineWidth(1.0);
+                path.stroke();
+                // Cover the bottom stroke so the tab opens into the surface below.
+                fill.ns_color().setFill();
+                let cover = 2.0;
+                let y = bounds.origin.y
+                    + super::tab_layout::folder_tab_join_y(flipped, bounds.size.height, cover);
+                NSBezierPath::bezierPathWithRect(NSRect::new(
+                    NSPoint::new(bounds.origin.x, y),
+                    NSSize::new(bounds.size.width, cover),
+                ))
+                .fill();
+            }
+            unsafe {
+                let cell: *mut AnyObject = msg_send![self, cell];
+                if !cell.is_null() {
+                    let _: () = msg_send![cell, drawInteriorWithFrame: bounds, inView: self];
+                }
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            if self.ivars().selected.get() || !self.ivars().shaped.get() {
+                return;
+            }
+            self.ivars().hovering.set(true);
+            unsafe {
+                self.view().setNeedsDisplay(true);
+            }
         }
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            self.paint_saved();
+            self.ivars().hovering.set(false);
+            if self.ivars().shaped.get() {
+                unsafe {
+                    self.view().setNeedsDisplay(true);
+                }
+            } else {
+                self.paint_saved();
+            }
         }
     }
 );
@@ -629,7 +741,9 @@ impl DocTab {
         let this = Self::alloc(mtm).set_ivars(DocTabIvars {
             menu: Cell::new(menu),
             preview: Cell::new(preview),
+            shaped: Cell::new(false),
             selected: Cell::new(false),
+            hovering: Cell::new(false),
             idle: Cell::new(Rgb { r: 1.0, g: 1.0, b: 1.0 }),
             hover: Cell::new(Rgb { r: 0.92, g: 0.91, b: 0.91 }),
             active_fill: Cell::new(Rgb { r: 1.0, g: 1.0, b: 1.0 }),
@@ -641,6 +755,12 @@ impl DocTab {
             this.setBezelStyle(NSBezelStyle::Inline);
             this.setBordered(false);
             this.setFont(Some(&super::fonts::ui_font(tokens::font_ui())));
+            // NSFocusRingTypeNone = 1. A focus ring reads as a second frame.
+            let _: () = msg_send![&*this, setFocusRingType: 1u64];
+            let cell: *mut AnyObject = msg_send![&*this, cell];
+            if !cell.is_null() {
+                let _: () = msg_send![cell, setDrawsBackground: false];
+            }
         }
         this
     }
@@ -650,11 +770,15 @@ impl DocTab {
     }
 
     fn note_chrome(&self, selected: bool, idle: Rgb, hover: Rgb, active_fill: Rgb, outline: Rgb) {
+        self.ivars().shaped.set(true);
         self.ivars().selected.set(selected);
         self.ivars().idle.set(idle);
         self.ivars().hover.set(hover);
         self.ivars().active_fill.set(active_fill);
         self.ivars().outline.set(outline);
+        unsafe {
+            self.view().setNeedsDisplay(true);
+        }
     }
 
     fn paint_saved(&self) {

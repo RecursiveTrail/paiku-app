@@ -8,10 +8,10 @@ In-repo mini design system for **`apps/paiku-native`**. Source of truth for the 
 |-------|--------|-----|
 | Canvas | `#FDF8F8` | Window behind chrome |
 | Surface low | `#F7F3F2` | Nav row, explorer |
-| Surface | `#F1EDEC` | Session strip, preview tab strip, selected mode tab, inline-code chip |
+| Surface | `#F1EDEC` | Session strip, selected mode tab, inline-code chip |
 | Surface high | `#EBE7E7` | Hover |
 | Surface highest | `#E5E2E1` | Selected tree row |
-| Lowest | `#FFFFFF` | Active session/preview tab, preview body, **Paiku Soft terminal background** |
+| Lowest | `#FFFFFF` | Paiku Soft editor background, **Paiku Soft terminal background** |
 | Ink | `#1C1B1B` | Selected labels, preview text, **Paiku Soft terminal foreground** |
 | Ink muted | `#46464A` | Inactive tabs, tree rows, close glyphs |
 | Outline | `#C7C6CA` | Tab and pane borders |
@@ -36,11 +36,12 @@ Defaults: `FONT_UI` 13 · `FONT_TREE` 12 · `FONT_SMALL` 11. Preferences **Workb
 
 ## Chrome rules
 
-- Mode tabs, session tabs, and preview tabs are **document tabs**: rounded top only (~10pt, `paint_document_tab`), 1pt outline on the top and sides when selected, no bottom border. They are not capsules (`cornerRadius = height/2`). Selected mode tab fill is Surface and joins the strip. Active session and preview tabs are Lowest and join the pane. Inactive tabs sit on the strip with no border; hover is Surface high. `+` stays a circle (`paint_pill`). Primary buttons, badges, and the subagent `⚙ N` capsule may stay rounded.
+- Mode tabs, session tabs, and file tabs are **folder tabs**: rounded on the visual top only (~10pt), square along the bottom, no bottom border. They are not capsules and not closed rounded rects. A flipped button layer must not round the bottom (`folder_tab_masked_corners`; the shape is drawn in view coordinates). The selected mode tab uses the session-strip color (Surface) and opens down into that strip. Session tabs use the **workbench** color (selected tab is Lowest). The terminal theme paints only the grid. The file-tab strip and the selected file tab use the **editor** background; unselected file tabs are one step off that editor surface (`editor_tab_idle`), not the workbench cream. Inactive session tabs sit on Surface. `+` stays a circle (`paint_pill`). Primary buttons, badges, and the subagent `⚙ N` capsule may stay rounded.
 - Session and preview strips scroll horizontally when tabs, at their minimum width, do not fit. Tabs clip to the strip. No scrollbar is drawn, and the strip does not grow taller to reserve one. `+` is outside the session scroller. Vertical wheel over the strip does nothing; wheel over the grid still scrolls the terminal. Mode header, session strip, and the explorer | editor | terminal row do not share y. File tabs stay in the editor column.
 - Right-click a session or preview tab: Close, Close Others, Close Tabs to the Right, Close Tabs to the Left, Close All. The tab under the pointer becomes active. Session Close All leaves exactly one new default terminal.
 - Paiku Soft chrome is the light ramp above. A dark terminal preset paints only the grid; it does not recolor the workbench.
-- File tree = **`NSOutlineView` Inset** (cell-based) — **not** `SourceList` (view-based-only; expands crash).
+- Under the session-tab row, explorer, editor, and terminal are **one box**. Hairlines separate the columns. There is no gutter and no second frame around the editor or the terminal. File tabs are the top of the editor column inside that box.
+- File tree = **`NSOutlineView` Plain** (cell-based) — **not** `SourceList` (view-based-only; expands crash) and **not** `Inset` (rounded card).
 
 ## Related
 

@@ -172,6 +172,15 @@ If `theme.fontFamily` is missing or still the previous built-in default `Menlo`,
 - Use the mock’s unused dark ramp as a new preset.
 - Per-syntax theme editor.
 
+## Correction — 2026-12-12 evening (user screenshot)
+
+The shipped window is wrong in three ways. This correction overrides the earlier “active tab is always `#FFFFFF`” rule.
+
+1. **Tab shape is inverted.** A selected tab must be a folder tab: rounded on the **visual top**, square along the bottom, and open into the surface under it. No border along that bottom edge. A closed rounded rectangle, or rounding on the bottom, is the opposite of the mock and is a fail.
+2. **File-name tabs use the editor background.** In the screenshot the editor body is black and the file-name chips are light. The file-tab strip and the selected file tab are the editor theme’s background (black when that theme is dark). Unselected file tabs are one step off that same editor surface, not the light workbench color.
+3. **One box.** Under the session-tab row, the file tree, the editor, and the terminal are one rectangle. Hairlines separate the columns inside that box. They are not three cards, and there is no gap or second frame around the editor or the terminal. File tabs are the top of the editor column inside the box.
+4. **Theme layers.** Workbench colors paint the chrome, including the mode bar, the session-tab row, and the file tree. The editor theme paints the editor body and the file-name area. The terminal theme paints only the grid inside the terminal. A dark terminal does not turn the session tabs black.
+
 ## Handoff
 
 - Executor: **Antigravity** (`agy`) acting as **paiku-dev**, then **paiku-qa**, against this doc. Cursor stays on triage.
@@ -280,6 +289,29 @@ Session and preview strips no longer reserve a horizontal scroller. `PaikuHStrip
 - UX checks: [x] single chrome  [x] no half-pane  [x] light Paiku Soft ramp  [x] labels match
 - Agent docs updated same turn (`AGENTS.md` / `docs/agent-kb/`): [x] yes
 - Anti-regressions clear: [x] yes — scroll-into-view and Shift+wheel path kept; last-session recreate and Close menu untouched
+- Gaps / follow-ups: none
+- Completion: drove to PASS without idle handoff? [x] yes
+- Verdict: **PASS**
+
+### Correction fix (2026-12-12 evening)
+
+Selected tabs are folder tabs drawn in the view’s own coordinates (`DocTab::drawRect`): rounded on the visual top, square on the visual bottom, with the bottom stroke covered. A layer `cornerRadius` is not applied. On a geometry-flipped button layer that radius was rounding the bottom and painting a closed chip; `NSViewBackingLayer` does not answer `geometryFlipped`, so the mask bits follow `isFlipped` and the radius stays 0.
+
+The file-tab strip and the selected file tab use the editor background. Unselected file tabs use `editor_tab_idle` (one step toward the editor foreground). Session tabs use the workbench color (selected tab is Lowest). The terminal theme paints only the grid. The selected mode tab stays on the session-strip color (Surface).
+
+Explorer, editor, and terminal share edges (`flush_body_columns`). The 10pt splitter is a hit target only; it paints a 1pt hairline. The outline is Plain, not Inset, so the tree is not a rounded card.
+
+Smoke: cargo binary, `HOME=/tmp/paiku-chrome-tabs-1797092626`, editor and terminal Dark+, workbench Paiku Soft, `package.json` + `README.md` open. Capture `/tmp/paiku-chrome-smoke/tabs-fixed.png`. Selected Terminal, Terminal 1, and package.json tabs are rounded on top and square on the bottom. package.json matches the dark editor; README.md is one step lighter. The three columns meet on hairlines. Smoke listened on `127.0.0.1:52700`. `:8787` stayed Paiku pid 19586 before and after. `/Applications/Paiku.app` was not replaced.
+
+### paiku-pm parity gate (evening correction)
+
+- Slice: Terminal chrome correction — folder tabs, editor-colored file tabs, one body box
+- Features touched: document-tab shape, session/file/mode tab colors, column gutters, outline style
+- Checklist items verified: evening correction items 1–4 against `/tmp/paiku-chrome-smoke/tabs-fixed.png`
+- Usability smoke (touched surfaces): [x] pass — isolated HOME, dark editor and dark terminal on a light workbench, two file tabs, one session tab
+- UX checks: [x] single chrome  [x] no half-pane  [x] Paiku Soft workbench stays light  [x] labels match
+- Agent docs updated same turn (`AGENTS.md` / `docs/agent-kb/`): [x] yes
+- Anti-regressions clear: [x] yes — no WKWebView, no Metal, tab strips still hide the scrollbar, Close menu untouched, `:8787` not stolen
 - Gaps / follow-ups: none
 - Completion: drove to PASS without idle handoff? [x] yes
 - Verdict: **PASS**

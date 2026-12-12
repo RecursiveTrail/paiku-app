@@ -113,6 +113,57 @@ pub fn session_tab_width(title_chars: usize, badge_w: f64) -> f64 {
 pub const PREVIEW_TAB_W: f64 = 128.0;
 pub const PLUS_W: f64 = 28.0;
 
+/// `kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner`.
+/// Visual top when the layer's `geometryFlipped` is true.
+pub const TAB_CORNERS_MIN_Y: u64 = (1 << 0) | (1 << 1);
+/// `kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner`.
+/// Visual top when the layer is not flipped.
+pub const TAB_CORNERS_MAX_Y: u64 = (1 << 2) | (1 << 3);
+
+/// Corners that are the visual top. A flipped layer's min-Y edge is the top.
+pub fn folder_tab_masked_corners(layer_flipped: bool) -> u64 {
+    if layer_flipped {
+        TAB_CORNERS_MIN_Y
+    } else {
+        TAB_CORNERS_MAX_Y
+    }
+}
+
+/// Y of the join cover in the view's coordinates: the visual bottom.
+pub fn folder_tab_join_y(view_flipped: bool, height: f64, cover: f64) -> f64 {
+    if view_flipped {
+        (height - cover).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyColumns {
+    pub tree_x: f64,
+    pub tree_w: f64,
+    pub editor_x: f64,
+    pub editor_w: f64,
+    pub term_x: f64,
+    pub term_w: f64,
+}
+
+/// Explorer, editor, and terminal share edges. There is no gutter between them.
+pub fn flush_body_columns(width: f64, tree_w: f64, editor_w: f64) -> BodyColumns {
+    let width = width.max(0.0);
+    let tree_w = tree_w.clamp(0.0, width);
+    let editor_w = editor_w.clamp(0.0, (width - tree_w).max(0.0));
+    let term_x = tree_w + editor_w;
+    BodyColumns {
+        tree_x: 0.0,
+        tree_w,
+        editor_x: tree_w,
+        editor_w,
+        term_x,
+        term_w: (width - term_x).max(0.0),
+    }
+}
+
 /// Window content split: mode header on top, terminal root directly under it.
 /// The two rows share an edge and no interior y.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -338,6 +389,32 @@ mod tests {
         assert!((session_tab_width(1, 0.0) - 92.0).abs() < 0.01);
         assert!((session_tab_width(80, 0.0) - 188.0).abs() < 0.01);
         assert!(session_tab_width(4, 20.0) > 92.0);
+    }
+
+    #[test]
+    fn folder_tab_corners_follow_the_layer_flip() {
+        assert_eq!(folder_tab_masked_corners(false), TAB_CORNERS_MAX_Y);
+        assert_eq!(folder_tab_masked_corners(true), TAB_CORNERS_MIN_Y);
+        assert_ne!(TAB_CORNERS_MIN_Y, TAB_CORNERS_MAX_Y);
+    }
+
+    #[test]
+    fn folder_tab_join_sits_on_the_visual_bottom() {
+        assert!((folder_tab_join_y(false, 30.0, 2.0) - 0.0).abs() < 0.01);
+        assert!((folder_tab_join_y(true, 30.0, 2.0) - 28.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn body_columns_share_edges_with_no_gutter() {
+        let cols = flush_body_columns(1000.0, 240.0, 300.0);
+        assert!((cols.tree_x).abs() < 0.01);
+        assert!((cols.editor_x - cols.tree_w).abs() < 0.01);
+        assert!((cols.term_x - (cols.tree_w + cols.editor_w)).abs() < 0.01);
+        assert!((cols.tree_w + cols.editor_w + cols.term_w - 1000.0).abs() < 0.01);
+        let no_editor = flush_body_columns(1000.0, 240.0, 0.0);
+        assert!(no_editor.editor_w.abs() < 0.01);
+        assert!((no_editor.term_x - 240.0).abs() < 0.01);
+        assert!((no_editor.term_w - 760.0).abs() < 0.01);
     }
 
     #[test]

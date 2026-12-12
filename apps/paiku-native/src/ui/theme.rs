@@ -123,6 +123,21 @@ fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     }
 }
 
+/// One step from `surface` toward `ink`. Used for unselected file tabs.
+pub fn step_toward(surface: Rgb, ink: Rgb, t: f64) -> Rgb {
+    mix(surface, ink, t)
+}
+
+/// Unselected file-tab fill: one step off the editor surface, toward its foreground.
+pub fn editor_tab_idle(background: Rgb, foreground: Rgb) -> Rgb {
+    step_toward(background, foreground, 0.12)
+}
+
+/// Hover fill for an unselected file tab.
+pub fn editor_tab_hover(background: Rgb, foreground: Rgb) -> Rgb {
+    step_toward(background, foreground, 0.20)
+}
+
 fn wb(
     canvas: &str,
     surface: &str,
@@ -297,6 +312,22 @@ mod tests {
         assert_eq!(fg, "#1C1B1B");
         assert!(!dark);
         assert_ne!(bg, "#1F242E");
+    }
+
+    #[test]
+    fn dark_editor_file_tabs_stay_off_the_workbench() {
+        let dark = get_preset("dark-plus").editor;
+        let idle = editor_tab_idle(dark.background, dark.foreground);
+        let hover = editor_tab_hover(dark.background, dark.foreground);
+        assert!(idle.r < 0.45 && idle.g < 0.45 && idle.b < 0.45);
+        assert!(idle.r > dark.background.r + 0.02);
+        assert!(hover.r > idle.r);
+        let soft_surface = get_preset("paiku-soft").workbench.surface;
+        assert!((idle.r - soft_surface.r).abs() > 0.4);
+        let light = get_preset("paiku-soft").editor;
+        let light_idle = editor_tab_idle(light.background, light.foreground);
+        assert!(light_idle.r < light.background.r);
+        assert!(light_idle.r > 0.7);
     }
 
     #[test]
