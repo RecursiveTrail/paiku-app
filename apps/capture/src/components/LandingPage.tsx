@@ -254,7 +254,7 @@ export function LandingPage({
         <div className="landingFrame">
           <a className="landingBrand" href="#top">
             <span className="landingMark">
-              <img src="/favicon.png" alt="" />
+              <img src={`${import.meta.env.BASE_URL}favicon.png`} alt="" />
             </span>
             Paiku
           </a>
