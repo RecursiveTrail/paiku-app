@@ -36,18 +36,31 @@ impl Rgb {
 pub struct WorkbenchTokens {
     pub canvas: Rgb,
     pub surface: Rgb,
+    pub surface_low: Rgb,
+    pub surface_high: Rgb,
+    pub surface_highest: Rgb,
+    pub lowest: Rgb,
     pub ink: Rgb,
     pub ink_muted: Rgb,
+    pub outline: Rgb,
+    pub accent: Rgb,
+    pub code_accent: Rgb,
     pub primary: Rgb,
+    /// Paiku Soft uses the authored `#C7C6CA` hairline. Other presets blend.
+    pub explicit_outline: bool,
 }
 
 impl WorkbenchTokens {
     /// Subtle line for splitters / chrome edges.
     pub fn outline_or_line(self) -> Rgb {
-        Rgb {
-            r: (self.ink.r * 0.35 + self.surface.r * 0.65).clamp(0.0, 1.0),
-            g: (self.ink.g * 0.35 + self.surface.g * 0.65).clamp(0.0, 1.0),
-            b: (self.ink.b * 0.35 + self.surface.b * 0.65).clamp(0.0, 1.0),
+        if self.explicit_outline {
+            self.outline
+        } else {
+            Rgb {
+                r: (self.ink.r * 0.35 + self.surface.r * 0.65).clamp(0.0, 1.0),
+                g: (self.ink.g * 0.35 + self.surface.g * 0.65).clamp(0.0, 1.0),
+                b: (self.ink.b * 0.35 + self.surface.b * 0.65).clamp(0.0, 1.0),
+            }
         }
     }
 }
@@ -56,26 +69,27 @@ pub fn is_dark_preset(id: &str) -> bool {
     matches!(id, "dark-plus" | "solarized-dark" | "monokai")
 }
 
-/// Resolve terminal pane colors: `paiku-soft` / `default` uses dark charcoal `TERM`
-/// so chrome stays warm cream while Ghostty / TermView panes stay dark.
+/// Terminal pane colors from the saved theme. Paiku Soft / `default` are light
+/// (`is_dark` false) and use the theme's own colors — never the charcoal override.
 pub fn effective_terminal_colors(
     terminal: &paiku_host::terminal_prefs::TerminalTheme,
 ) -> (String, String, String, bool) {
-    if matches!(terminal.preset.as_str(), "default" | "paiku-soft") {
-        (
-            super::tokens::TERM_HEX.to_string(),
-            super::tokens::TERM_FG_HEX.to_string(),
-            super::tokens::TERM_CURSOR_HEX.to_string(),
-            true,
-        )
+    let preset = if terminal.preset == "default" {
+        "paiku-soft"
     } else {
-        (
-            terminal.background.clone(),
-            terminal.foreground.clone(),
-            terminal.cursor.clone(),
-            is_dark_preset(&terminal.preset),
-        )
-    }
+        terminal.preset.as_str()
+    };
+    let dark = if preset == "paiku-soft" {
+        false
+    } else {
+        is_dark_preset(preset)
+    };
+    (
+        terminal.background.clone(),
+        terminal.foreground.clone(),
+        terminal.cursor.clone(),
+        dark,
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,6 +115,14 @@ fn rgb(hex: &str) -> Rgb {
     })
 }
 
+fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    Rgb {
+        r: (a.r * (1.0 - t) + b.r * t).clamp(0.0, 1.0),
+        g: (a.g * (1.0 - t) + b.g * t).clamp(0.0, 1.0),
+        b: (a.b * (1.0 - t) + b.b * t).clamp(0.0, 1.0),
+    }
+}
+
 fn wb(
     canvas: &str,
     surface: &str,
@@ -108,12 +130,42 @@ fn wb(
     ink_muted: &str,
     primary: &str,
 ) -> WorkbenchTokens {
+    let canvas = rgb(canvas);
+    let surface = rgb(surface);
+    let ink = rgb(ink);
+    let primary = rgb(primary);
     WorkbenchTokens {
-        canvas: rgb(canvas),
-        surface: rgb(surface),
-        ink: rgb(ink),
+        canvas,
+        surface,
+        surface_low: surface,
+        surface_high: mix(surface, ink, 0.08),
+        surface_highest: mix(surface, ink, 0.14),
+        lowest: canvas,
+        ink,
         ink_muted: rgb(ink_muted),
-        primary: rgb(primary),
+        outline: mix(surface, ink, 0.35),
+        accent: primary,
+        code_accent: rgb("#A31515"),
+        primary,
+        explicit_outline: false,
+    }
+}
+
+fn paiku_soft_workbench() -> WorkbenchTokens {
+    WorkbenchTokens {
+        canvas: rgb("#FDF8F8"),
+        surface: rgb("#F1EDEC"),
+        surface_low: rgb("#F7F3F2"),
+        surface_high: rgb("#EBE7E7"),
+        surface_highest: rgb("#E5E2E1"),
+        lowest: rgb("#FFFFFF"),
+        ink: rgb("#1C1B1B"),
+        ink_muted: rgb("#46464A"),
+        outline: rgb("#C7C6CA"),
+        accent: rgb("#0051D5"),
+        code_accent: rgb("#AE3022"),
+        primary: rgb("#0051D5"),
+        explicit_outline: true,
     }
 }
 
@@ -130,8 +182,8 @@ fn build_presets() -> Vec<ThemePreset> {
     vec![
         ThemePreset {
             id: "paiku-soft",
-            workbench: wb("#F5F0E6", "#F5F0E6", "#262421", "#5C574F", "#0F6E6E"),
-            editor: ed("#FAF7F0", "#262421", "#DDD5C7", "#7A7368"),
+            workbench: paiku_soft_workbench(),
+            editor: ed("#FFFFFF", "#1C1B1B", "#C7C6CA", "#46464A"),
         },
         ThemePreset {
             id: "light-plus",
@@ -197,5 +249,79 @@ mod tests {
         let c = Rgb::from_hex("#ff8800").unwrap();
         assert!((c.r - 1.0).abs() < 0.01);
         assert!((c.g - 0x88 as f64 / 255.0).abs() < 0.01);
+    }
+
+    fn assert_hex(c: Rgb, hex: &str) {
+        let e = Rgb::from_hex(hex).unwrap();
+        assert!(
+            (c.r - e.r).abs() < 0.004 && (c.g - e.g).abs() < 0.004 && (c.b - e.b).abs() < 0.004,
+            "expected {hex}"
+        );
+    }
+
+    #[test]
+    fn paiku_soft_terminal_is_light_not_charcoal() {
+        let soft = paiku_host::terminal_prefs::preset_theme("paiku-soft").unwrap();
+        let (bg, fg, cursor, dark) = effective_terminal_colors(&soft);
+        assert_eq!(bg, "#FFFFFF");
+        assert_eq!(fg, "#1C1B1B");
+        assert_eq!(cursor, "#0051D5");
+        assert!(!dark);
+        assert_ne!(bg, "#1F242E");
+        let alias = paiku_host::terminal_prefs::preset_theme("default").unwrap();
+        let (bg, _, _, dark) = effective_terminal_colors(&alias);
+        assert_eq!(bg, "#FFFFFF");
+        assert!(!dark);
+    }
+
+    #[test]
+    fn dark_presets_keep_their_backgrounds() {
+        for (id, bg_hex) in [
+            ("dark-plus", "#1e1e1e"),
+            ("solarized-dark", "#002b36"),
+            ("monokai", "#272822"),
+        ] {
+            let theme = paiku_host::terminal_prefs::preset_theme(id).unwrap();
+            let (bg, _, _, dark) = effective_terminal_colors(&theme);
+            assert_eq!(bg, bg_hex, "{id}");
+            assert!(dark, "{id}");
+        }
+    }
+
+    #[test]
+    fn edited_paiku_soft_is_not_replaced_by_charcoal() {
+        let mut theme = paiku_host::terminal_prefs::preset_theme("paiku-soft").unwrap();
+        theme.background = "#112233".into();
+        let (bg, fg, _, dark) = effective_terminal_colors(&theme);
+        assert_eq!(bg, "#112233");
+        assert_eq!(fg, "#1C1B1B");
+        assert!(!dark);
+        assert_ne!(bg, "#1F242E");
+    }
+
+    #[test]
+    fn paiku_soft_ramp_and_other_presets_keep_tokens() {
+        let soft = get_preset("paiku-soft");
+        assert_hex(soft.workbench.canvas, "#FDF8F8");
+        assert_hex(soft.workbench.surface_low, "#F7F3F2");
+        assert_hex(soft.workbench.surface, "#F1EDEC");
+        assert_hex(soft.workbench.surface_high, "#EBE7E7");
+        assert_hex(soft.workbench.surface_highest, "#E5E2E1");
+        assert_hex(soft.workbench.lowest, "#FFFFFF");
+        assert_hex(soft.workbench.ink, "#1C1B1B");
+        assert_hex(soft.workbench.ink_muted, "#46464A");
+        assert_hex(soft.workbench.outline, "#C7C6CA");
+        assert_hex(soft.workbench.accent, "#0051D5");
+        assert_hex(soft.workbench.code_accent, "#AE3022");
+        assert_hex(soft.editor.background, "#FFFFFF");
+        assert_hex(soft.editor.foreground, "#1C1B1B");
+        assert_hex(get_preset("light-plus").workbench.canvas, "#f3f3f3");
+        assert_hex(get_preset("light-plus").editor.background, "#ffffff");
+        assert_hex(get_preset("quiet-light").workbench.canvas, "#f5f2e9");
+        assert_hex(get_preset("dark-plus").workbench.canvas, "#1e1e1e");
+        assert_hex(get_preset("dark-plus").editor.background, "#1e1e1e");
+        assert_hex(get_preset("solarized-dark").workbench.canvas, "#002b36");
+        assert_hex(get_preset("monokai").workbench.canvas, "#272822");
+        assert_hex(get_preset("monokai").editor.foreground, "#f8f8f2");
     }
 }

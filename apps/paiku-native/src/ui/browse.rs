@@ -206,12 +206,12 @@ impl PackBrowseController {
         apply_label_ink(&self.empty_hint, workbench.workbench.ink_muted);
         unsafe {
             self.header
-                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_ui())));
+                .setFont(Some(&crate::ui::fonts::ui_font_bold(tokens::font_ui())));
             self.empty_hint
-                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
+                .setFont(Some(&crate::ui::fonts::ui_font(tokens::font_ui())));
         }
         self.file_tree
-            .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
+            .apply_theme(crate::ui::file_tree::tree_chrome(workbench));
         unsafe {
             self.preview_scroll.setDrawsBackground(true);
             self.preview_scroll

@@ -1,0 +1,360 @@
+//! Pure layout for session and preview tab strips.
+//!
+//! Tabs keep their minimum width. When they do not fit, the strip scrolls
+//! and the session `+` stays outside the scroller.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabCloseCmd {
+    Close,
+    CloseOthers,
+    CloseRight,
+    CloseLeft,
+    CloseAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabMenuFlags {
+    pub close: bool,
+    pub close_others: bool,
+    pub close_right: bool,
+    pub close_left: bool,
+    pub close_all: bool,
+}
+
+/// Items that would close nothing are disabled.
+pub fn tab_menu_flags(count: usize, index: usize) -> TabMenuFlags {
+    if count == 0 || index >= count {
+        return TabMenuFlags {
+            close: false,
+            close_others: false,
+            close_right: false,
+            close_left: false,
+            close_all: false,
+        };
+    }
+    TabMenuFlags {
+        close: true,
+        close_others: count > 1,
+        close_right: index + 1 < count,
+        close_left: index > 0,
+        close_all: true,
+    }
+}
+
+/// Indices removed by a menu command. `CloseAll` includes every tab; the
+/// session strip recreates one default terminal after the last close.
+pub fn close_indices(count: usize, index: usize, cmd: TabCloseCmd) -> Vec<usize> {
+    if count == 0 || index >= count {
+        return Vec::new();
+    }
+    match cmd {
+        TabCloseCmd::Close => vec![index],
+        TabCloseCmd::CloseOthers => (0..count).filter(|i| *i != index).collect(),
+        TabCloseCmd::CloseRight => ((index + 1)..count).collect(),
+        TabCloseCmd::CloseLeft => (0..index).collect(),
+        TabCloseCmd::CloseAll => (0..count).collect(),
+    }
+}
+
+/// Session strip after a close command. An empty result becomes one new tab.
+pub fn session_ids_after_close(ids: &[String], index: usize, cmd: TabCloseCmd) -> Vec<String> {
+    let drop = close_indices(ids.len(), index, cmd);
+    let kept: Vec<String> = ids
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.contains(i))
+        .map(|(_, id)| id.clone())
+        .collect();
+    if kept.is_empty() {
+        vec!["<new-default>".into()]
+    } else {
+        kept
+    }
+}
+
+/// Preview strip after a close command. Close All may leave no preview.
+pub fn preview_ids_after_close(ids: &[String], index: usize, cmd: TabCloseCmd) -> Vec<String> {
+    let drop = close_indices(ids.len(), index, cmd);
+    ids.iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.contains(i))
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabFrame {
+    pub x: f64,
+    pub w: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripLayout {
+    pub scroll_x: f64,
+    pub scroll_w: f64,
+    pub plus_x: Option<f64>,
+    pub plus_w: f64,
+    pub content_w: f64,
+    pub overflows: bool,
+    pub scroll_offset: f64,
+    pub frames: Vec<TabFrame>,
+}
+
+/// Title width clamp used by the session strip (about 92–188pt, plus badge growth).
+pub fn session_tab_width(title_chars: usize, badge_w: f64) -> f64 {
+    let base = (title_chars as f64 * 7.5 + 44.0).clamp(92.0, 188.0);
+    if badge_w > 0.0 {
+        base + 2.0 * (badge_w + 4.0)
+    } else {
+        base
+    }
+}
+
+pub const PREVIEW_TAB_W: f64 = 128.0;
+pub const PLUS_W: f64 = 28.0;
+
+/// Window content split: mode header on top, terminal root directly under it.
+/// The two rows share an edge and no interior y.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContentStack {
+    pub nav_y: f64,
+    pub nav_h: f64,
+    pub body_y: f64,
+    pub body_h: f64,
+}
+
+pub fn content_stack(content_h: f64, nav_h: f64) -> ContentStack {
+    let content_h = content_h.max(0.0);
+    let nav_h = nav_h.clamp(0.0, content_h);
+    let body_h = content_h - nav_h;
+    ContentStack {
+        nav_y: body_h,
+        nav_h,
+        body_y: 0.0,
+        body_h,
+    }
+}
+
+/// Terminal root split: session strip on top, one body row under it.
+/// Explorer header, preview tabs, and the terminal grid share `column_header_y`
+/// as their top. Strip height is `tab_h` — a scroller does not add a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalRows {
+    pub session_y: f64,
+    pub session_h: f64,
+    pub body_y: f64,
+    pub body_h: f64,
+    pub column_header_y: f64,
+    pub column_header_h: f64,
+}
+
+pub fn terminal_rows(root_h: f64, tab_h: f64) -> TerminalRows {
+    let root_h = root_h.max(0.0);
+    let tab_h = tab_h.clamp(0.0, root_h);
+    let body_h = root_h - tab_h;
+    let column_header_h = tab_h.min(body_h);
+    TerminalRows {
+        session_y: body_h,
+        session_h: tab_h,
+        body_y: 0.0,
+        body_h,
+        column_header_y: body_h - column_header_h,
+        column_header_h,
+    }
+}
+
+/// Lay out a horizontal tab strip.
+///
+/// `plus_w` is `Some` for the session strip (`+` is not inside the scroller).
+/// When the tabs fit, `+` sits just after the last tab. When they overflow,
+/// `+` is pinned to the trailing edge and `scroll_offset` brings `active` fully into view.
+pub fn layout_strip(
+    bar_w: f64,
+    tab_widths: &[f64],
+    gap: f64,
+    pad: f64,
+    plus_w: Option<f64>,
+    active: Option<usize>,
+) -> StripLayout {
+    let plus = plus_w.unwrap_or(0.0);
+    let plus_gap = if plus_w.is_some() { 6.0 } else { 0.0 };
+    let n = tab_widths.len();
+    let tabs_w = if n == 0 {
+        0.0
+    } else {
+        tab_widths.iter().sum::<f64>() + gap * (n.saturating_sub(1) as f64)
+    };
+    let available = (bar_w - pad * 2.0 - plus - plus_gap).max(0.0);
+    let overflows = tabs_w > available + 0.5 && n > 0;
+    let scroll_w = if overflows {
+        available
+    } else {
+        tabs_w
+    };
+    let scroll_x = pad;
+    let plus_x = plus_w.map(|_| {
+        if overflows {
+            (bar_w - pad - plus).max(scroll_x)
+        } else {
+            scroll_x + scroll_w + plus_gap
+        }
+    });
+    let mut x = 0.0;
+    let mut frames = Vec::with_capacity(n);
+    for w in tab_widths {
+        frames.push(TabFrame { x, w: *w });
+        x += *w + gap;
+    }
+    let content_w = tabs_w.max(scroll_w);
+    let max_offset = (content_w - scroll_w).max(0.0);
+    let mut scroll_offset = 0.0;
+    if overflows {
+        if let Some(i) = active {
+            if let Some(frame) = frames.get(i) {
+                if frame.x < scroll_offset {
+                    scroll_offset = frame.x;
+                } else if frame.x + frame.w > scroll_offset + scroll_w {
+                    scroll_offset = frame.x + frame.w - scroll_w;
+                }
+                scroll_offset = scroll_offset.clamp(0.0, max_offset);
+            }
+        }
+    }
+    StripLayout {
+        scroll_x,
+        scroll_w,
+        plus_x,
+        plus_w: plus,
+        content_w,
+        overflows,
+        scroll_offset,
+        frames,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("t{i}")).collect()
+    }
+
+    #[test]
+    fn menu_flags_disable_impossible_items() {
+        let one = tab_menu_flags(1, 0);
+        assert!(one.close && one.close_all);
+        assert!(!one.close_others && !one.close_right && !one.close_left);
+
+        let mid = tab_menu_flags(3, 1);
+        assert!(mid.close && mid.close_others && mid.close_right && mid.close_left && mid.close_all);
+
+        let first = tab_menu_flags(3, 0);
+        assert!(!first.close_left && first.close_right);
+        let last = tab_menu_flags(3, 2);
+        assert!(last.close_left && !last.close_right);
+    }
+
+    #[test]
+    fn session_close_all_leaves_one_new_tab() {
+        let kept = session_ids_after_close(&ids(4), 1, TabCloseCmd::CloseAll);
+        assert_eq!(kept, vec!["<new-default>".to_string()]);
+        let one = session_ids_after_close(&ids(1), 0, TabCloseCmd::Close);
+        assert_eq!(one, vec!["<new-default>".to_string()]);
+    }
+
+    #[test]
+    fn close_others_keeps_target_and_sides_are_one_sided() {
+        let ids = ids(4);
+        assert_eq!(
+            session_ids_after_close(&ids, 1, TabCloseCmd::CloseOthers),
+            vec!["t1".to_string()]
+        );
+        assert_eq!(
+            session_ids_after_close(&ids, 1, TabCloseCmd::CloseRight),
+            vec!["t0".to_string(), "t1".to_string()]
+        );
+        assert_eq!(
+            session_ids_after_close(&ids, 1, TabCloseCmd::CloseLeft),
+            vec!["t1".to_string(), "t2".to_string(), "t3".to_string()]
+        );
+    }
+
+    #[test]
+    fn preview_close_all_leaves_nothing() {
+        let left = preview_ids_after_close(&ids(3), 2, TabCloseCmd::CloseAll);
+        assert!(left.is_empty());
+        assert_eq!(
+            preview_ids_after_close(&ids(3), 1, TabCloseCmd::CloseOthers),
+            vec!["t1".to_string()]
+        );
+    }
+
+    #[test]
+    fn fitting_strip_does_not_scroll_and_plus_follows_last_tab() {
+        let widths = vec![92.0, 100.0, 92.0];
+        let layout = layout_strip(800.0, &widths, 4.0, 8.0, Some(PLUS_W), Some(0));
+        assert!(!layout.overflows);
+        assert_eq!(layout.scroll_offset, 0.0);
+        assert_eq!(layout.frames[0].w, 92.0);
+        let plus = layout.plus_x.unwrap();
+        assert!((plus - (layout.scroll_x + layout.content_w + 6.0)).abs() < 0.01);
+        assert!(plus + PLUS_W < 800.0);
+    }
+
+    #[test]
+    fn overflow_pins_plus_and_scrolls_active_into_view() {
+        let widths = vec![92.0; 12];
+        let layout = layout_strip(400.0, &widths, 4.0, 8.0, Some(PLUS_W), Some(11));
+        assert!(layout.overflows);
+        assert!(layout.frames.iter().all(|f| (f.w - 92.0).abs() < 0.01));
+        let plus = layout.plus_x.unwrap();
+        assert!((plus - (400.0 - 8.0 - PLUS_W)).abs() < 0.01);
+        assert!(layout.scroll_x + layout.scroll_w <= plus - 4.0);
+        let last = layout.frames[11];
+        let view_end = layout.scroll_offset + layout.scroll_w;
+        assert!(last.x + 0.5 >= layout.scroll_offset);
+        assert!(last.x + last.w <= view_end + 0.5);
+        let first = layout_strip(400.0, &widths, 4.0, 8.0, Some(PLUS_W), Some(0));
+        assert!(first.scroll_offset < 1.0);
+    }
+
+    #[test]
+    fn preview_strip_has_no_plus_and_clips_when_narrow() {
+        let widths = vec![PREVIEW_TAB_W; 6];
+        let layout = layout_strip(200.0, &widths, 4.0, 6.0, None, Some(5));
+        assert!(layout.plus_x.is_none());
+        assert!(layout.overflows);
+        assert!(layout.frames.iter().all(|f| (f.w - PREVIEW_TAB_W).abs() < 0.01));
+        let last = layout.frames[5];
+        assert!(last.x + last.w <= layout.scroll_offset + layout.scroll_w + 0.5);
+        let wide = layout_strip(900.0, &widths, 4.0, 6.0, None, Some(0));
+        assert!(!wide.overflows);
+        assert_eq!(wide.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn session_tab_width_respects_floor() {
+        assert!((session_tab_width(1, 0.0) - 92.0).abs() < 0.01);
+        assert!((session_tab_width(80, 0.0) - 188.0).abs() < 0.01);
+        assert!(session_tab_width(4, 20.0) > 92.0);
+    }
+
+    #[test]
+    fn chrome_rows_stack_without_shared_y_or_scroller_growth() {
+        let content = content_stack(800.0, 36.0);
+        assert!((content.nav_y - 764.0).abs() < 0.01);
+        assert!((content.nav_h - 36.0).abs() < 0.01);
+        assert!((content.body_h - 764.0).abs() < 0.01);
+        assert!(content.body_y + content.body_h <= content.nav_y + 0.01);
+        assert!(content.nav_y + content.nav_h <= 800.0 + 0.01);
+
+        let rows = terminal_rows(content.body_h, 30.0);
+        assert!((rows.session_h - 30.0).abs() < 0.01, "scroller must not grow the strip");
+        assert!((rows.session_y + rows.session_h - content.body_h).abs() < 0.01);
+        assert!((rows.body_y + rows.body_h - rows.session_y).abs() < 0.01);
+        assert!(rows.column_header_y + rows.column_header_h <= rows.session_y + 0.01);
+        assert!((rows.column_header_y + rows.column_header_h - rows.body_h).abs() < 0.01);
+        assert!((rows.column_header_h - 30.0).abs() < 0.01);
+    }
+}

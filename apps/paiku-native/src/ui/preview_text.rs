@@ -48,8 +48,7 @@ fn build_attributed(
     font_size: f64,
     default_fg: Rgb8,
 ) -> Retained<NSMutableAttributedString> {
-    let font = NSFont::userFixedPitchFontOfSize(font_size)
-        .unwrap_or_else(|| NSFont::systemFontOfSize(font_size));
+    let font = crate::ui::fonts::mono_font(font_size);
     let mut full = String::new();
     for r in runs {
         full.push_str(&r.text);

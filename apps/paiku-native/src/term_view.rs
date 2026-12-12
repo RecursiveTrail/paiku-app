@@ -26,7 +26,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const SCROLLBACK: usize = 5_000;
-const PAD: f64 = 6.0;
+/// Glyph inset. The padding is the terminal background, not a chrome frame.
+const PAD: f64 = 16.0;
 const LINE_HEIGHT: f64 = 1.15;
 
 // ---------------------------------------------------------------------------
@@ -938,8 +939,12 @@ struct TermIvars {
     rows: Cell<u16>,
     cell_w: Cell<f64>,
     cell_h: Cell<f64>,
-    /// Menlo point size. Stock Paiku Soft stores 15.
+    /// Point size. Stock Paiku Soft stores 15.
     font_px: Cell<f64>,
+    /// PostScript / family name. Default is Spline Sans Mono; other saved families stay.
+    font_family: RefCell<String>,
+    /// Light grids use the Latte ANSI map so white is not `#FFFFFF` on white.
+    light_ansi: Cell<bool>,
     ascender: Cell<f64>,
     fg: Cell<[u8; 3]>,
     bg: Cell<[u8; 3]>,
@@ -1155,10 +1160,12 @@ impl TermView {
             cell_w: Cell::new(8.0),
             cell_h: Cell::new(16.0),
             font_px: Cell::new(15.0),
+            font_family: RefCell::new("Spline Sans Mono".into()),
+            light_ansi: Cell::new(true),
             ascender: Cell::new(12.0),
-            fg: Cell::new([0xD0, 0xD4, 0xDC]),
-            bg: Cell::new([0x1E, 0x24, 0x2E]),
-            cursor: Cell::new([0xA8, 0xC0, 0x80]),
+            fg: Cell::new([0x1C, 0x1B, 0x1B]),
+            bg: Cell::new([0xFF, 0xFF, 0xFF]),
+            cursor: Cell::new([0x00, 0x51, 0xD5]),
             poll_armed: Cell::new(false),
             backend: RefCell::new("pending".into()),
             fail_reason: RefCell::new(None),
@@ -1363,13 +1370,19 @@ impl TermView {
         }
     }
 
+    fn terminal_font(&self, bold: bool) -> Retained<NSFont> {
+        let size = self.ivars().font_px.get();
+        let family = self.ivars().font_family.borrow();
+        crate::ui::fonts::mono_font_named(&family, size, bold)
+    }
+
     fn sync_font(&self) {
         let size = self
             .ivars()
             .font_px
             .get()
             .clamp(paiku_host::terminal_prefs::MIN_FONT_SIZE as f64, paiku_host::terminal_prefs::MAX_FONT_SIZE as f64);
-        let font = font_named("Menlo", size);
+        let font = self.terminal_font(false);
         let sample = NSString::from_str("M");
         let attrs = text_attrs(&font, &color_rgb([255, 255, 255]));
         let measured = unsafe { sample.sizeWithAttributes(Some(&attrs)) };
@@ -1489,7 +1502,7 @@ impl TermView {
         let bg = self.ivars().bg.get();
         color_rgb(bg).setFill();
         objc2_app_kit::NSRectFill(self.ns().bounds());
-        let font = font_named("Menlo", 12.0);
+        let font = self.terminal_font(false);
         let msg = NSString::from_str(&format!(
             "Terminal unavailable ({reason}). libghostty-vt failed to open."
         ));
@@ -1527,9 +1540,8 @@ impl TermView {
         let scrolled_up = !vt.viewport_active();
         drop(grids);
 
-        let size = self.ivars().font_px.get();
-        let font = font_named("Menlo", size);
-        let bold = font_named("Menlo-Bold", size);
+        let font = self.terminal_font(false);
+        let bold = self.terminal_font(true);
         let cell_w = self.ivars().cell_w.get();
         let cell_h = self.ivars().cell_h.get();
         let text_y_nudge =
@@ -1549,12 +1561,12 @@ impl TermView {
                 }
                 let mut fg = match cell.fg {
                     VtColor::Default => fg_default,
-                    VtColor::Indexed(i) => ansi_color(i, cell.bold),
+                    VtColor::Indexed(i) => ansi_color(i, cell.bold, self.ivars().light_ansi.get()),
                     VtColor::Rgb(rgb) => rgb,
                 };
                 let mut cell_bg = match cell.bg {
                     VtColor::Default => bg,
-                    VtColor::Indexed(i) => ansi_color(i, false),
+                    VtColor::Indexed(i) => ansi_color(i, false, self.ivars().light_ansi.get()),
                     VtColor::Rgb(rgb) => rgb,
                 };
                 if cell.inverse {
@@ -1835,6 +1847,7 @@ pub struct TermViewHost {
     hub: Arc<PtyHub>,
     /// Applied when the grid view is created, and on Preferences Save.
     font_px: Mutex<f64>,
+    font_family: Mutex<String>,
 }
 
 impl TermViewHost {
@@ -1844,16 +1857,19 @@ impl TermViewHost {
             mtm,
             hub,
             font_px: Mutex::new(15.0),
+            font_family: Mutex::new("Spline Sans Mono".into()),
         }
     }
 
     pub fn show_in_parent(&self, parent: &NSView, session_id: &str) {
         let bounds = parent.bounds();
         let px = *self.font_px.lock();
+        let family = self.font_family.lock().clone();
         let mut slot = self.view.lock();
         if slot.is_none() {
             let view = TermView::create(self.mtm, self.hub.clone());
             view.ivars().font_px.set(px);
+            *view.ivars().font_family.borrow_mut() = family;
             unsafe {
                 parent.addSubview(view.ns());
             }
@@ -1928,10 +1944,33 @@ impl TermViewHost {
         if let Some(c) = parse_hex(cursor) {
             view.ivars().cursor.set(c);
         }
+        if let Some(bg) = parse_hex(background) {
+            view.ivars().light_ansi.set(crate::ui::ansi::is_light_surface(bg));
+        }
         view.ns().setNeedsDisplay(true);
     }
 
-    /// Menlo point size for every live tab. Remeasures cells and updates PTY winsize.
+    /// Face + size for every live tab. Remeasures cells and updates PTY winsize.
+    /// `Menlo` and the old default stack resolve to Spline Sans Mono; other families stay.
+    pub fn apply_font(&self, family: &str, size: u32) {
+        let px = f64::from(size.clamp(
+            paiku_host::terminal_prefs::MIN_FONT_SIZE,
+            paiku_host::terminal_prefs::MAX_FONT_SIZE,
+        ));
+        let resolved = paiku_host::terminal_prefs::resolve_terminal_font_family(family);
+        *self.font_px.lock() = px;
+        *self.font_family.lock() = resolved.clone();
+        let slot = self.view.lock();
+        let Some(view) = slot.as_ref() else {
+            return;
+        };
+        view.ivars().font_px.set(px);
+        *view.ivars().font_family.borrow_mut() = resolved;
+        view.resize_grid();
+        view.ns().setNeedsDisplay(true);
+    }
+
+    /// Point size for every live tab. Remeasures cells and updates PTY winsize.
     pub fn apply_font_size(&self, size: u32) {
         let px = f64::from(size.clamp(
             paiku_host::terminal_prefs::MIN_FONT_SIZE,
@@ -2216,31 +2255,8 @@ fn arrow(final_byte: u8, shift: bool, option: bool, control: bool) -> Vec<u8> {
     }
 }
 
-fn ansi_color(index: u8, bold: bool) -> [u8; 3] {
-    const ANSI: [[u8; 3]; 16] = [
-        [0, 0, 0],
-        [205, 49, 49],
-        [13, 188, 121],
-        [229, 229, 16],
-        [36, 114, 200],
-        [188, 63, 188],
-        [17, 168, 205],
-        [229, 229, 229],
-        [102, 102, 102],
-        [241, 76, 76],
-        [35, 209, 139],
-        [245, 245, 67],
-        [59, 142, 234],
-        [214, 112, 214],
-        [41, 184, 219],
-        [255, 255, 255],
-    ];
-    let idx = if bold && index < 8 { index + 8 } else { index };
-    if (idx as usize) < ANSI.len() {
-        ANSI[idx as usize]
-    } else {
-        [200, 200, 200]
-    }
+fn ansi_color(index: u8, bold: bool, light_surface: bool) -> [u8; 3] {
+    crate::ui::ansi::ansi_rgb(index, bold, light_surface)
 }
 
 fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {

@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.24] - 2026-12-12
+
+### Changed
+
+- Paiku Soft’s terminal is light: white background, dark text, and a blue caret. The charcoal grid is gone for that preset. Other terminal presets are unchanged.
+- The mode bar, session tabs, and the editor/explorer/terminal row are stacked. Session tabs and file tabs scroll sideways when they do not fit, with no scrollbar. Right-click a tab to close it, the others, those on one side, or all of them. Closing every terminal tab leaves one new terminal.
+- Chrome uses Instrument Sans. Markdown headings use Wix Madefor Display. The default terminal font is Spline Sans Mono.
+
+Pack format: **unchanged**.
+
 ## [0.4.23] - 2026-12-12
 
 ### Added

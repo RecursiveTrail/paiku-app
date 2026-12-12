@@ -5,8 +5,17 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_FONT_FAMILY: &str =
+/// Product mono face. Missing / Menlo / the previous CSS stack resolve to this.
+pub const DEFAULT_FONT_FAMILY: &str = "Spline Sans Mono";
+/// Previous built-in `fontFamily` written by presets before Spline Sans Mono.
+pub const LEGACY_FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+pub const SOFT_FG: &str = "#1C1B1B";
+pub const SOFT_BG: &str = "#FFFFFF";
+pub const SOFT_CURSOR: &str = "#0051D5";
+const LATTE_FG: &str = "#4c4f69";
+const LATTE_BG: &str = "#eff1f5";
+const LATTE_CURSOR: &str = "#dc8a78";
 pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 32;
 pub const MIN_WORKBENCH_FONT_SIZE: u32 = 11;
@@ -149,10 +158,49 @@ pub fn apply_terminal_preset(current: &TerminalTheme, preset_id: &str) -> Termin
     }
 }
 
+fn hex_eq(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// Missing, `Menlo`, or the previous built-in stack → Spline Sans Mono.
+/// Any other saved family is kept. Font size is not touched.
+pub fn resolve_terminal_font_family(saved: &str) -> String {
+    let family = saved.trim();
+    if family.is_empty()
+        || family.eq_ignore_ascii_case("Menlo")
+        || family.eq_ignore_ascii_case("Menlo-Regular")
+        || family == LEGACY_FONT_FAMILY
+        || family.eq_ignore_ascii_case("default")
+    {
+        DEFAULT_FONT_FAMILY.into()
+    } else {
+        family.into()
+    }
+}
+
+/// Paiku Soft / `default` still storing the Catppuccin Latte triple pick up the
+/// light terminal colors. Any edited color is left alone (and is not forced to charcoal).
+fn migrate_loaded_theme(theme: &mut TerminalTheme) {
+    theme.font_family = resolve_terminal_font_family(&theme.font_family);
+    if theme.preset.trim() == "default" {
+        theme.preset = "paiku-soft".into();
+    }
+    if theme.preset == "paiku-soft"
+        && hex_eq(&theme.foreground, LATTE_FG)
+        && hex_eq(&theme.background, LATTE_BG)
+        && hex_eq(&theme.cursor, LATTE_CURSOR)
+    {
+        theme.foreground = SOFT_FG.into();
+        theme.background = SOFT_BG.into();
+        theme.cursor = SOFT_CURSOR.into();
+    }
+}
+
 fn normalize_loaded(mut prefs: TerminalPrefs) -> TerminalPrefs {
     prefs.workbench_font_size = clamp_workbench_font_size(prefs.workbench_font_size);
     prefs.editor_font_size = clamp_editor_font_size(prefs.editor_font_size);
     prefs.theme.font_size = prefs.theme.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    migrate_loaded_theme(&mut prefs.theme);
     prefs
 }
 
@@ -217,8 +265,8 @@ fn theme(preset: &str, fg: &str, bg: &str, cursor: &str, font_size: u32) -> Term
 
 pub fn preset_theme(id: &str) -> Option<TerminalTheme> {
     match id {
-        // Catppuccin Latte — soft light for long agent / CLI transcripts.
-        "default" | "paiku-soft" => Some(theme("paiku-soft", "#4c4f69", "#eff1f5", "#dc8a78", 15)),
+        // Paiku Soft — white grid, near-black text, blue caret.
+        "default" | "paiku-soft" => Some(theme("paiku-soft", SOFT_FG, SOFT_BG, SOFT_CURSOR, 15)),
         "light-plus" => Some(theme("light-plus", "#333333", "#ffffff", "#005fb8", 14)),
         "quiet-light" => Some(theme("quiet-light", "#333333", "#f5f2e9", "#4b69c6", 14)),
         "dark-plus" => Some(theme("dark-plus", "#cccccc", "#1e1e1e", "#ffffff", 14)),
@@ -320,11 +368,7 @@ pub fn validate_theme(theme: &TerminalTheme) -> Result<TerminalTheme, String> {
     let family = theme.font_family.trim();
     Ok(TerminalTheme {
         preset: theme.preset.clone(),
-        font_family: if family.is_empty() {
-            DEFAULT_FONT_FAMILY.into()
-        } else {
-            family.into()
-        },
+        font_family: resolve_terminal_font_family(family),
         font_size: theme.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
         foreground: check_color("foreground", &theme.foreground)?,
         background: check_color("background", &theme.background)?,
@@ -345,8 +389,10 @@ mod tests {
         assert!(prefs.workspace_cwd.is_none());
         assert_eq!(prefs.theme.preset, "paiku-soft");
         assert_eq!(prefs.theme.font_size, 15);
-        assert_eq!(prefs.theme.background, "#eff1f5");
-        assert_eq!(prefs.theme.foreground, "#4c4f69");
+        assert_eq!(prefs.theme.font_family, "Spline Sans Mono");
+        assert_eq!(prefs.theme.background, "#FFFFFF");
+        assert_eq!(prefs.theme.foreground, "#1C1B1B");
+        assert_eq!(prefs.theme.cursor, "#0051D5");
         assert_eq!(prefs.workbench_theme_id, "paiku-soft");
         assert_eq!(prefs.editor_theme_id, "paiku-soft");
         assert_eq!(prefs.clipboard_access, "ask");
@@ -500,7 +546,101 @@ mod tests {
         .unwrap();
         let prefs = load_prefs_from(&path);
         assert_eq!(prefs.theme.preset, "monokai");
+        assert_eq!(prefs.theme.background, "#272822");
         assert_eq!(prefs.workbench_theme_id, "paiku-soft");
         assert_eq!(prefs.editor_theme_id, "paiku-soft");
+    }
+
+    #[test]
+    fn latte_triple_on_paiku_soft_migrates_and_keeps_font_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"Menlo\",\"fontSize\":18,\"foreground\":\"#4C4F69\",\"background\":\"#EFF1F5\",\"cursor\":\"#DC8A78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.theme.preset, "paiku-soft");
+        assert_eq!(prefs.theme.background, "#FFFFFF");
+        assert_eq!(prefs.theme.foreground, "#1C1B1B");
+        assert_eq!(prefs.theme.cursor, "#0051D5");
+        assert_eq!(prefs.theme.font_family, "Spline Sans Mono");
+        assert_eq!(prefs.theme.font_size, 18);
+    }
+
+    #[test]
+    fn legacy_font_stack_migrates_and_other_families_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace\",\"fontSize\":15,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        assert_eq!(
+            load_prefs_from(&path).theme.font_family,
+            "Spline Sans Mono"
+        );
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"dark-plus\",\"fontFamily\":\"JetBrains Mono\",\"fontSize\":16,\"foreground\":\"#cccccc\",\"background\":\"#1e1e1e\",\"cursor\":\"#ffffff\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.theme.font_family, "JetBrains Mono");
+        assert_eq!(prefs.theme.background, "#1e1e1e");
+        assert_eq!(prefs.theme.font_size, 16);
+    }
+
+    #[test]
+    fn edited_paiku_soft_colors_are_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"IBM Plex Mono\",\"fontSize\":15,\"foreground\":\"#4c4f69\",\"background\":\"#112233\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.theme.background, "#112233");
+        assert_eq!(prefs.theme.foreground, "#4c4f69");
+        assert_eq!(prefs.theme.cursor, "#dc8a78");
+        assert_eq!(prefs.theme.font_family, "IBM Plex Mono");
+        assert_ne!(prefs.theme.background, "#1F242E");
+    }
+
+    #[test]
+    fn non_soft_preset_is_not_migrated_even_with_latte_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"quiet-light\",\"fontFamily\":\"Monaco\",\"fontSize\":14,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.theme.preset, "quiet-light");
+        assert_eq!(prefs.theme.background, "#eff1f5");
+        assert_eq!(prefs.theme.font_family, "Monaco");
+    }
+
+    #[test]
+    fn default_preset_alias_migrates_latte_triple() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"default\",\"fontFamily\":\"Menlo\",\"fontSize\":15,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.theme.preset, "paiku-soft");
+        assert_eq!(prefs.theme.background, "#FFFFFF");
+        let soft = preset_theme("default").unwrap();
+        assert_eq!(soft.preset, "paiku-soft");
+        assert_eq!(soft.background, "#FFFFFF");
+        assert_eq!(soft.foreground, "#1C1B1B");
+        assert_eq!(soft.cursor, "#0051D5");
     }
 }

@@ -73,8 +73,21 @@ impl MdPaint {
         scale: &EditorTypeScale,
         max_image_w: f64,
     ) -> Self {
-        let mono = NSFont::userFixedPitchFontOfSize(scale.code)
-            .unwrap_or_else(|| NSFont::systemFontOfSize(scale.code));
+        let mono = crate::ui::fonts::mono_font(scale.code);
+        let soft = {
+            let id = paiku_host::terminal_prefs::load_prefs().editor_theme_id;
+            id == "paiku-soft" || id == "default"
+        };
+        let code_fg = if soft {
+            ns_color(Rgb8::new(0xAE, 0x30, 0x22))
+        } else {
+            ns_color(palette.string)
+        };
+        let code_bg = if soft {
+            ns_color(Rgb8::new(0xF1, 0xED, 0xEC))
+        } else {
+            ns_color(code_tint(palette.background, palette.is_dark))
+        };
         Self {
             storage: NSMutableAttributedString::initWithString(
                 NSMutableAttributedString::alloc(),
@@ -83,24 +96,24 @@ impl MdPaint {
             mtm,
             markdown_file: Path::new(path).to_path_buf(),
             max_image_w,
-            body: NSFont::systemFontOfSize(scale.body),
-            h1: NSFont::boldSystemFontOfSize(scale.h1),
-            h2: NSFont::boldSystemFontOfSize(scale.h2),
-            h3: NSFont::boldSystemFontOfSize(scale.h3),
-            h4: NSFont::boldSystemFontOfSize(scale.body),
-            h5: NSFont::boldSystemFontOfSize((scale.body * 0.92).max(scale.small)),
-            h6: NSFont::systemFontOfSize(scale.small),
+            body: crate::ui::fonts::ui_font(scale.body),
+            h1: crate::ui::fonts::heading_font(scale.h1),
+            h2: crate::ui::fonts::heading_font(scale.h2),
+            h3: crate::ui::fonts::heading_font(scale.h3),
+            h4: crate::ui::fonts::heading_font(scale.body),
+            h5: crate::ui::fonts::heading_font((scale.body * 0.92).max(scale.small)),
+            h6: crate::ui::fonts::heading_font(scale.small),
             mono,
-            small: NSFont::systemFontOfSize(scale.small),
+            small: crate::ui::fonts::ui_font(scale.small),
             fg: ns_color(palette.foreground),
             muted: ns_color(palette.muted),
-            code_fg: ns_color(palette.string),
+            code_fg,
             link: ns_color(if palette.is_dark {
                 Rgb8::new(88, 166, 255)
             } else {
                 Rgb8::new(9, 105, 218)
             }),
-            code_bg: ns_color(code_tint(palette.background, palette.is_dark)),
+            code_bg,
         }
     }
 
@@ -408,7 +421,7 @@ impl MdPaint {
                     self.inlines(inner, &italic, color, strike, link, para);
                 }
                 MdInline::Strong(inner) => {
-                    let bold = NSFont::boldSystemFontOfSize(font.pointSize());
+                    let bold = crate::ui::fonts::bold_variant(font);
                     self.inlines(inner, &bold, color, strike, link, para);
                 }
                 MdInline::Strike(inner) => {

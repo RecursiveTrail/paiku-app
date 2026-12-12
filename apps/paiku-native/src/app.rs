@@ -12,10 +12,11 @@ use crate::ui::session_picker::SessionPickerController;
 use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
 use crate::ui::splitter::{SPLIT_BROWSE, SPLIT_PREVIEW, SPLIT_TREE};
+use crate::ui::tab_layout;
 use crate::ui::terminal::TerminalController;
 use crate::ui::theme::{get_preset, is_dark_preset};
 use crate::ui::tokens;
-use crate::ui::widgets::{paint_cream, paint_rgb, pill_button, style_pill_tab};
+use crate::ui::widgets::{doc_tab_button, paint_cream, paint_rgb, style_mode_tab};
 use paiku_host::terminal_prefs;
 use crate::update_flow::{CheckOutcome, UpdateFlow};
 use crate::updater;
@@ -24,11 +25,11 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
-    define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+    class, define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSFont, NSMenuItem, NSModalResponse,
+    NSEventModifierFlags, NSEventType, NSFont, NSMenu, NSMenuItem, NSModalResponse,
     NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -632,6 +633,41 @@ define_class!(
                 }
             }
         }
+        #[unsafe(method(termSessionTabRightClick:))]
+        fn term_session_tab_right_click(&self, sender: Option<&AnyObject>) {
+            self.open_tab_context_menu(sender, false);
+        }
+
+        #[unsafe(method(termPreviewTabRightClick:))]
+        fn term_preview_tab_right_click(&self, sender: Option<&AnyObject>) {
+            self.open_tab_context_menu(sender, true);
+        }
+
+        #[unsafe(method(termTabMenuClose:))]
+        fn term_tab_menu_close(&self, _sender: Option<&AnyObject>) {
+            self.run_open_tab_menu(crate::ui::tab_layout::TabCloseCmd::Close);
+        }
+
+        #[unsafe(method(termTabMenuCloseOthers:))]
+        fn term_tab_menu_close_others(&self, _sender: Option<&AnyObject>) {
+            self.run_open_tab_menu(crate::ui::tab_layout::TabCloseCmd::CloseOthers);
+        }
+
+        #[unsafe(method(termTabMenuCloseRight:))]
+        fn term_tab_menu_close_right(&self, _sender: Option<&AnyObject>) {
+            self.run_open_tab_menu(crate::ui::tab_layout::TabCloseCmd::CloseRight);
+        }
+
+        #[unsafe(method(termTabMenuCloseLeft:))]
+        fn term_tab_menu_close_left(&self, _sender: Option<&AnyObject>) {
+            self.run_open_tab_menu(crate::ui::tab_layout::TabCloseCmd::CloseLeft);
+        }
+
+        #[unsafe(method(termTabMenuCloseAll:))]
+        fn term_tab_menu_close_all(&self, _sender: Option<&AnyObject>) {
+            self.run_open_tab_menu(crate::ui::tab_layout::TabCloseCmd::CloseAll);
+        }
+
         #[unsafe(method(termSelectTab:))]
         fn term_select_tab(&self, sender: Option<&AnyObject>) {
             let idx = sender
@@ -3386,15 +3422,16 @@ for w in info {{
                 return;
             };
             let bounds = content.bounds();
-            let nav_h = tokens::nav_h();
+            let stack = tab_layout::content_stack(bounds.size.height, tokens::nav_h());
             let body = NSRect::new(
-                NSPoint::new(0.0, 0.0),
-                NSSize::new(bounds.size.width, (bounds.size.height - nav_h).max(100.0)),
+                NSPoint::new(0.0, stack.body_y),
+                NSSize::new(bounds.size.width, stack.body_h),
             );
             if let Some(nav) = self.ivars().nav.borrow().as_ref() {
+                nav.setClipsToBounds(true);
                 nav.setFrame(NSRect::new(
-                    NSPoint::new(0.0, (bounds.size.height - nav_h).max(0.0)),
-                    NSSize::new(bounds.size.width, nav_h),
+                    NSPoint::new(0.0, stack.nav_y),
+                    NSSize::new(bounds.size.width, stack.nav_h),
                 ));
             }
             // try_borrow_mut: never panic if a nested resize re-enters.
@@ -4252,9 +4289,10 @@ for w in info {{
 
 fn content_body_frame(content: &NSView) -> NSRect {
     let bounds = unsafe { content.bounds() };
+    let stack = tab_layout::content_stack(bounds.size.height, tokens::nav_h());
     NSRect::new(
-        NSPoint::new(0.0, 0.0),
-        NSSize::new(bounds.size.width, (bounds.size.height - tokens::nav_h()).max(100.0)),
+        NSPoint::new(0.0, stack.body_y),
+        NSSize::new(bounds.size.width, stack.body_h),
     )
 }
 
@@ -4265,13 +4303,14 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
         let v: Retained<NSView> =
             msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, nav_h))];
         paint_cream(&v);
+        v.setClipsToBounds(true);
         v
     };
     // Folder name first, then route tabs flush beside it (no fixed x=180 gap).
     // Prefs / Open… / Clear live in menus. Explorer Collapse/Expand lives on the file tree.
     let prefs = terminal_prefs::load_prefs();
     let wb = get_preset(&prefs.workbench_theme_id);
-    paint_rgb(&nav, wb.workbench.surface);
+    paint_rgb(&nav, wb.workbench.surface_low);
     let ws = delegate
         .ivars()
         .state
@@ -4305,6 +4344,15 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
     unsafe {
         nav.addSubview(&folder);
     }
+    let line = crate::ui::widgets::hairline(
+        mtm,
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(4000.0, 1.0)),
+        wb.workbench.outline,
+    );
+    unsafe {
+        let _: () = msg_send![&*line, setAutoresizingMask: 2u64];
+        nav.addSubview(&line);
+    }
     let items: [(&str, objc2::runtime::Sel, Route); 4] = [
         ("Terminal", sel!(navTerminal:), Route::Terminal),
         ("Shelves", sel!(navShelves:), Route::Shelves),
@@ -4315,48 +4363,46 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
     let mut x = 12.0 + folder_w + 10.0;
     for (label, action, item_route) in items {
         let selected = item_route == route;
-        let pill_h = (nav_h - 10.0).max(26.0);
-        let pill_y = ((nav_h - pill_h) * 0.5).max(0.0);
-        let btn = pill_button(
+        let tab_h = (nav_h - 4.0).max(26.0);
+        let tab_y = 0.0;
+        let btn = doc_tab_button(
             mtm,
             label,
-            NSRect::new(NSPoint::new(x, pill_y), NSSize::new(80.0, pill_h)),
+            NSRect::new(NSPoint::new(x, tab_y), NSSize::new(80.0, tab_h)),
+            false,
+            false,
         );
-        style_pill_tab(
+        style_mode_tab(
             &btn,
             selected,
             wb.workbench.ink,
             wb.workbench.ink_muted,
             wb.workbench.surface,
+            wb.workbench.surface_low,
+            wb.workbench.surface_high,
+            wb.workbench.outline,
         );
         unsafe {
             btn.sizeToFit();
         }
-        let w = unsafe { btn.frame().size.width + 24.0 }.max(56.0);
+        let w = unsafe { btn.frame().size.width + 22.0 }.max(56.0);
         unsafe {
-            btn.setFrame(NSRect::new(NSPoint::new(x, pill_y), NSSize::new(w, pill_h)));
+            btn.setFrame(NSRect::new(NSPoint::new(x, tab_y), NSSize::new(w, tab_h)));
             btn.setTarget(Some(delegate));
             btn.setAction(Some(action));
             nav.addSubview(&btn);
         }
-        // Re-apply pill layer radius after final frame is set.
-        style_pill_tab(
+        style_mode_tab(
             &btn,
             selected,
             wb.workbench.ink,
             wb.workbench.ink_muted,
             wb.workbench.surface,
+            wb.workbench.surface_low,
+            wb.workbench.surface_high,
+            wb.workbench.outline,
         );
-        x += w + 6.0;
-    }
-    let line = crate::ui::widgets::hairline(
-        mtm,
-        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(4000.0, 1.0)),
-        wb.workbench.outline_or_line(),
-    );
-    unsafe {
-        let _: () = msg_send![&*line, setAutoresizingMask: 2u64];
-        nav.addSubview(&line);
+        x += w + 2.0;
     }
     nav
 }
@@ -4376,7 +4422,7 @@ fn rebuild_nav_highlight(
     let rebuilt = build_nav(mtm, delegate, route);
     let prefs = terminal_prefs::load_prefs();
     let wb = get_preset(&prefs.workbench_theme_id);
-    paint_rgb(nav, wb.workbench.surface);
+    paint_rgb(nav, wb.workbench.surface_low);
     unsafe {
         for v in rebuilt.subviews().iter() {
             nav.addSubview(&v);
@@ -4519,6 +4565,79 @@ fn show_alert(title: &str, message: &str) {
 }
 
 impl AppDelegate {
+    fn open_tab_context_menu(&self, sender: Option<&AnyObject>, preview: bool) {
+        let idx: isize = sender
+            .map(|s| unsafe { msg_send![s, tag] })
+            .unwrap_or(0);
+        if idx <= 0 {
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let (flags, anchor) = {
+            let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() else {
+                return;
+            };
+            let Some(term) = slot.as_mut() else {
+                return;
+            };
+            term.prepare_tab_menu(preview, idx as usize);
+            (term.tab_menu_flags(), term.menu_anchor())
+        };
+        let menu = NSMenu::new(mtm);
+        let items = [
+            ("Close", sel!(termTabMenuClose:), flags.close),
+            ("Close Others", sel!(termTabMenuCloseOthers:), flags.close_others),
+            (
+                "Close Tabs to the Right",
+                sel!(termTabMenuCloseRight:),
+                flags.close_right,
+            ),
+            (
+                "Close Tabs to the Left",
+                sel!(termTabMenuCloseLeft:),
+                flags.close_left,
+            ),
+            ("Close All", sel!(termTabMenuCloseAll:), flags.close_all),
+        ];
+        for (title, action, enabled) in items {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(action),
+                    &NSString::from_str(""),
+                )
+            };
+            unsafe {
+                item.setTarget(Some(self));
+            }
+            item.setEnabled(enabled);
+            menu.addItem(&item);
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(event) = app.currentEvent() else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![
+                class!(NSMenu),
+                popUpContextMenu: &*menu,
+                withEvent: &*event,
+                forView: &*anchor
+            ];
+        }
+    }
+
+    fn run_open_tab_menu(&self, cmd: crate::ui::tab_layout::TabCloseCmd) {
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(term) = slot.as_mut() {
+                term.run_tab_menu(cmd);
+            }
+        }
+    }
+
     fn prompt_tree_rename(&self) {
         let mtm = MainThreadMarker::from(self);
         let current = self

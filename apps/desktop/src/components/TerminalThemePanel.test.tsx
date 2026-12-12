@@ -32,14 +32,14 @@ describe("ThemePreferences", () => {
 
   it("matches Rust preset colors", () => {
     expect(presetTheme("paiku-soft")).toMatchObject({
-      foreground: "#4c4f69",
-      background: "#eff1f5",
-      cursor: "#dc8a78",
+      foreground: "#1C1B1B",
+      background: "#FFFFFF",
+      cursor: "#0051D5",
       fontSize: 15,
     });
     expect(presetTheme("default")).toMatchObject({
-      foreground: "#4c4f69",
-      background: "#eff1f5",
+      foreground: "#1C1B1B",
+      background: "#FFFFFF",
     });
     expect(presetTheme("solarized-dark")).toMatchObject({
       foreground: "#839496",

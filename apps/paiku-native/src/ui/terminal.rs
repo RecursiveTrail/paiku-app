@@ -13,17 +13,18 @@ use crate::ui::preview_text::{self, enable_preview_hscroll};
 use crate::ui::splitter::{PaneSplitter, SPLIT_HIT_W, SPLIT_PREVIEW, SPLIT_TREE};
 use crate::ui::theme::{effective_terminal_colors, ThemePreset};
 use crate::ui::tokens;
+use crate::ui::tab_layout::{self, TabCloseCmd};
 use crate::ui::widgets::{
     apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, chrome_button,
-    configure_scroll_no_hscroll, configure_wrapping_text_view, icon_button, paint_cream,
-    paint_pill, paint_rgb, paint_term, pill_button, rounded_button, style_session_pill,
-    tint_chrome_button,
+    configure_scroll_no_hscroll, configure_wrapping_text_view, doc_tab_button, hstrip,
+    hstrip_document, icon_button, paint_cream, paint_pill, paint_rgb, rounded_button,
+    set_hstrip_offset, style_session_tab, tint_chrome_button,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSEventType, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView,
+    NSButton, NSEventType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView,
     NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -51,6 +52,9 @@ pub struct TerminalController {
     preview: Retained<NSTextView>,
     toolbar: Retained<NSView>,
     tab_bar: Retained<NSView>,
+    tab_scroll: Retained<NSScrollView>,
+    tab_doc: Retained<NSView>,
+    tree_bg: Retained<NSView>,
     workspace_label: Retained<NSTextField>,
     status: Retained<NSTextField>,
     btn_prefs: Retained<NSButton>,
@@ -66,6 +70,8 @@ pub struct TerminalController {
     btn_preview_copy: Retained<NSButton>,
     preview_menu: Retained<NSMenu>,
     preview_tab_bar: Retained<NSView>,
+    preview_tab_scroll: Retained<NSScrollView>,
+    preview_tab_doc: Retained<NSView>,
     split_tree: Retained<PaneSplitter>,
     split_preview: Retained<PaneSplitter>,
     state: Arc<AppState>,
@@ -89,6 +95,9 @@ pub struct TerminalController {
     status_hint: Option<String>,
     /// Running Claude subagents per tab id (badge FR4); refreshed by the hook poll.
     subagent_counts: std::collections::HashMap<String, usize>,
+    /// Strip the open tab menu applies to: 0 session, 1 preview. Index is 1-based.
+    menu_kind: u8,
+    menu_index: usize,
 }
 
 impl TerminalController {
@@ -97,6 +106,7 @@ impl TerminalController {
             let v = NSView::alloc(mtm);
             let v: Retained<NSView> = msg_send![v, initWithFrame: frame];
             paint_cream(&v);
+            v.setClipsToBounds(true);
             v
         };
         let toolbar = unsafe {
@@ -110,6 +120,22 @@ impl TerminalController {
             let v = NSView::alloc(mtm);
             let v: Retained<NSView> =
                 msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 32.0))];
+            paint_cream(&v);
+            v.setClipsToBounds(true);
+            v
+        };
+        let tab_scroll = hstrip(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 32.0)),
+        );
+        let tab_doc = hstrip_document(mtm);
+        unsafe {
+            tab_scroll.setDocumentView(Some(tab_doc.as_ref()));
+        }
+        let tree_bg = unsafe {
+            let v = NSView::alloc(mtm);
+            let v: Retained<NSView> =
+                msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 40.0))];
             paint_cream(&v);
             v
         };
@@ -134,7 +160,7 @@ impl TerminalController {
             t.setEditable(false);
             t.setSelectable(true);
             t.setString(&NSString::from_str(""));
-            t.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+            t.setFont(Some(&crate::ui::fonts::ui_font(tokens::FONT_UI)));
             configure_wrapping_text_view(&t, tokens::PREVIEW_WIDTH, tokens::SPACE_4);
             t
         };
@@ -147,9 +173,17 @@ impl TerminalController {
             let v = NSView::alloc(mtm);
             let v: Retained<NSView> =
                 msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 100.0))];
-            paint_term(&v);
             v
         };
+        {
+            let prefs = terminal_prefs::load_prefs();
+            let (bg, _, _, _) = effective_terminal_colors(&prefs.theme);
+            if let Some(c) = crate::ui::theme::Rgb::from_hex(&bg) {
+                paint_rgb(&panes, c);
+            } else if let Some(c) = crate::ui::theme::Rgb::from_hex("#FFFFFF") {
+                paint_rgb(&panes, c);
+            }
+        }
         let status = unsafe {
             let f = NSTextField::alloc(mtm);
             let f: Retained<NSTextField> =
@@ -174,7 +208,7 @@ impl TerminalController {
             f.setDrawsBackground(false);
             f.setEditable(false);
             f.setSelectable(false);
-            f.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+            f.setFont(Some(&crate::ui::fonts::ui_font_bold(tokens::FONT_UI)));
             f.setStringValue(&NSString::from_str("No folder"));
             f
         };
@@ -188,15 +222,18 @@ impl TerminalController {
         );
         let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 28.0)));
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
-        let btn_add_tab =
-            pill_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
-        // Soft circular chrome for +.
+        let btn_add_tab = icon_button(
+            mtm,
+            "plus",
+            "New Terminal Tab",
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 28.0)),
+        );
         let quiet = crate::ui::theme::Rgb {
             r: tokens::CREAM_DARK_R,
             g: tokens::CREAM_DARK_G,
             b: tokens::CREAM_DARK_B,
         };
-        paint_pill(btn_add_tab.as_ref(), quiet, 26.0);
+        paint_pill(btn_add_tab.as_ref(), quiet, 28.0);
         let btn_open_file = rounded_button(mtm, "Open", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
         let btn_copy_path = rounded_button(mtm, "Copy Path", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(88.0, 24.0)));
         let btn_copy_abs = rounded_button(mtm, "Copy Abs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 24.0)));
@@ -208,8 +245,18 @@ impl TerminalController {
             let v: Retained<NSView> =
                 msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, tokens::TAB_H))];
             paint_cream(&v);
+            v.setClipsToBounds(true);
             v
         };
+        let preview_tab_scroll = hstrip(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, tokens::TAB_H)),
+        );
+        let preview_tab_doc = hstrip_document(mtm);
+        unsafe {
+            preview_tab_scroll.setDocumentView(Some(preview_tab_doc.as_ref()));
+            preview_tab_bar.addSubview(&preview_tab_scroll);
+        }
         let split_tree = PaneSplitter::new(mtm, SPLIT_TREE);
         let split_preview = PaneSplitter::new(mtm, SPLIT_PREVIEW);
         let prefs = terminal_prefs::load_prefs();
@@ -219,6 +266,7 @@ impl TerminalController {
         unsafe {
             root.addSubview(&toolbar);
             root.addSubview(&tab_bar);
+            root.addSubview(&tree_bg);
             root.addSubview(&workspace_label);
             // Collapse/Expand must live on root (not the hidden toolbar) so it stays visible.
             root.addSubview(&btn_tree);
@@ -238,6 +286,7 @@ impl TerminalController {
             toolbar.addSubview(&btn_open);
             toolbar.addSubview(&btn_clear);
 
+            tab_bar.addSubview(&tab_scroll);
             tab_bar.addSubview(&btn_add_tab);
         }
 
@@ -251,6 +300,9 @@ impl TerminalController {
             preview,
             toolbar,
             tab_bar,
+            tab_scroll,
+            tab_doc,
+            tree_bg,
             workspace_label,
             status,
             btn_prefs,
@@ -266,6 +318,8 @@ impl TerminalController {
             btn_preview_copy,
             preview_menu,
             preview_tab_bar,
+            preview_tab_scroll,
+            preview_tab_doc,
             split_tree,
             split_preview,
             state,
@@ -281,6 +335,8 @@ impl TerminalController {
             tab_target: None,
             status_hint: None,
             subagent_counts: std::collections::HashMap::new(),
+            menu_kind: 0,
+            menu_index: 1,
         };
         // Layout panes first; activate again after makeKeyAndOrderFront when windowed.
         me.relayout();
@@ -303,12 +359,13 @@ impl TerminalController {
         dark_term: bool,
     ) {
         paint_rgb(&self.root, workbench.workbench.canvas);
-        paint_rgb(&self.toolbar, workbench.workbench.surface);
+        paint_rgb(&self.toolbar, workbench.workbench.surface_low);
         paint_rgb(&self.tab_bar, workbench.workbench.surface);
         paint_rgb(&self.preview_tab_bar, workbench.workbench.surface);
         apply_label_ink(&self.workspace_label, workbench.workbench.ink);
-        self.file_tree
-            .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
+        let tree = crate::ui::file_tree::tree_chrome(workbench);
+        paint_rgb(&self.tree_bg, tree.background);
+        self.file_tree.apply_theme(tree);
         let (term_bg, term_fg, term_cursor, term_dark) = effective_terminal_colors(terminal);
         if let Some(bg) = crate::ui::theme::Rgb::from_hex(&term_bg) {
             paint_rgb(&self.panes, bg);
@@ -330,7 +387,8 @@ impl TerminalController {
         self.split_tree.paint(workbench.workbench.outline_or_line());
         self.split_preview.paint(workbench.workbench.outline_or_line());
         // Product Vt/TermView pane visibly tracks theme Save.
-        self.term_view.apply_font_size(terminal.font_size);
+        let family = terminal_prefs::resolve_terminal_font_family(&terminal.font_family);
+        self.term_view.apply_font(&family, terminal.font_size);
         self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
         unsafe {
             self.workspace_label
@@ -481,12 +539,14 @@ impl TerminalController {
         let bounds = self.root.bounds();
         let w = bounds.size.width;
         let h = bounds.size.height;
-        // One chrome owner is the app nav. Terminal only keeps the tab strip.
+        // Mode header is the app nav, above this root. Session strip is the top
+        // row of the root; explorer, editor, and terminal share the body under it.
         let toolbar_h = 0.0;
         let tab_h = tokens::tab_h();
         let status_h = 0.0;
-        let body_y = 0.0;
-        let body_h = (h - tab_h).max(40.0);
+        let rows = tab_layout::terminal_rows(h, tab_h);
+        let body_y = rows.body_y;
+        let body_h = rows.body_h;
         *self.state.tree_open.lock() = true;
         let has_preview = !self.open_previews.is_empty();
         const MIN_TREE: f64 = 140.0;
@@ -529,12 +589,13 @@ impl TerminalController {
             self.status.setHidden(true);
 
             self.tab_bar.setFrame(NSRect::new(
-                NSPoint::new(0.0, h - tab_h),
-                NSSize::new(w, tab_h),
+                NSPoint::new(0.0, rows.session_y),
+                NSSize::new(w, rows.session_h),
             ));
 
-            // Folder name + Collapse/Expand above the outline.
-            let tree_header_h = tokens::tab_h();
+            // Folder name + Collapse/Expand above the outline, same top as the
+            // preview tabs and the terminal grid.
+            let tree_header_h = rows.column_header_h;
             let tree_list_h = (body_h - tree_header_h).max(0.0);
             self.workspace_label.setFrame(NSRect::new(
                 NSPoint::new(tokens::SPACE_2, body_y + tree_list_h),
@@ -563,13 +624,13 @@ impl TerminalController {
             let preview_visible = has_preview;
             let preview_x = tw + SPLIT_W;
             let preview_tabs_h = if preview_visible {
-                tokens::tab_h()
+                rows.column_header_h
             } else {
                 0.0
             };
             let preview_body_h = (body_h - preview_tabs_h).max(0.0);
             self.preview_tab_bar.setFrame(NSRect::new(
-                NSPoint::new(preview_x, body_y + preview_body_h),
+                NSPoint::new(preview_x, rows.column_header_y),
                 NSSize::new(pw, preview_tabs_h),
             ));
             self.preview_tab_bar.setHidden(!preview_visible);
@@ -616,8 +677,20 @@ impl TerminalController {
         }
         // Raise tree/preview splitters on the window content view for reliable hit-testing.
         self.sync_splitters_on_content(tree_split_local, preview_split_local, has_preview);
+        self.tree_bg_frame(tw, body_y, body_h);
         self.refresh_workspace_label();
         self.refresh_status_visibility();
+        self.layout_session_strip();
+        self.layout_preview_strip();
+    }
+
+    fn tree_bg_frame(&self, tw: f64, body_y: f64, body_h: f64) {
+        unsafe {
+            self.tree_bg.setFrame(NSRect::new(
+                NSPoint::new(0.0, body_y),
+                NSSize::new(tw.max(0.0), body_h.max(0.0)),
+            ));
+        }
     }
 
     /// Reparent Terminal splitters onto the window content view (above the term grid).
@@ -709,7 +782,7 @@ impl TerminalController {
             if show {
                 let pf = self.panes.frame();
                 self.status
-                    .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_TREE)));
+                    .setFont(Some(&crate::ui::fonts::ui_font(tokens::FONT_TREE)));
                 let warn = crate::ui::theme::Rgb {
                     r: 0.90,
                     g: 0.72,
@@ -729,7 +802,11 @@ impl TerminalController {
         if let Err(err) = self.pty.create(id, path.as_path()) {
             eprintln!("pty create failed ({err}); engine={}", self.term_view.backend_name());
             self.set_status(&format!("Terminal failed: {err}"));
-            paint_term(&self.panes);
+            let prefs = terminal_prefs::load_prefs();
+            let (bg, _, _, _) = effective_terminal_colors(&prefs.theme);
+            if let Some(c) = crate::ui::theme::Rgb::from_hex(&bg) {
+                paint_rgb(&self.panes, c);
+            }
             return;
         }
         self.term_view.show_in_parent(&self.panes, id);
@@ -888,6 +965,75 @@ impl TerminalController {
         }
     }
 
+    /// Right-click: the tab under the pointer becomes active before the menu shows.
+    pub fn prepare_tab_menu(&mut self, preview: bool, one_based: usize) {
+        if one_based == 0 {
+            return;
+        }
+        self.menu_kind = if preview { 1 } else { 0 };
+        self.menu_index = one_based;
+        if preview {
+            self.focus_preview_tab_at(one_based);
+        } else {
+            self.focus_tab_at(one_based);
+        }
+    }
+
+    pub fn tab_menu_flags(&self) -> tab_layout::TabMenuFlags {
+        let index0 = self.menu_index.saturating_sub(1);
+        if self.menu_kind == 1 {
+            tab_layout::tab_menu_flags(self.open_previews.len(), index0)
+        } else {
+            tab_layout::tab_menu_flags(self.state.tabs.lock().len(), index0)
+        }
+    }
+
+    pub fn menu_anchor(&self) -> Retained<NSView> {
+        if self.menu_kind == 1 {
+            self.preview_tab_bar.clone()
+        } else {
+            self.tab_bar.clone()
+        }
+    }
+
+    pub fn run_tab_menu(&mut self, cmd: TabCloseCmd) {
+        let index0 = self.menu_index.saturating_sub(1);
+        if self.menu_kind == 1 {
+            self.run_preview_menu(index0, cmd);
+        } else {
+            self.run_session_menu(index0, cmd);
+        }
+    }
+
+    fn run_session_menu(&mut self, index0: usize, cmd: TabCloseCmd) {
+        let ids: Vec<String> = self.state.tabs.lock().iter().map(|t| t.id.clone()).collect();
+        let victims: Vec<String> = tab_layout::close_indices(ids.len(), index0, cmd)
+            .into_iter()
+            .filter_map(|i| ids.get(i).cloned())
+            .collect();
+        for id in victims {
+            self.close_tab_by_id(&id);
+        }
+    }
+
+    fn run_preview_menu(&mut self, index0: usize, cmd: TabCloseCmd) {
+        if cmd == TabCloseCmd::CloseAll {
+            self.clear_preview_tabs();
+            self.file_tree.clear_selection();
+            self.sync_preview_session();
+            self.relayout();
+            return;
+        }
+        let ids = self.open_previews.clone();
+        let victims: Vec<String> = tab_layout::close_indices(ids.len(), index0, cmd)
+            .into_iter()
+            .filter_map(|i| ids.get(i).cloned())
+            .collect();
+        for path in victims {
+            self.close_preview_path(&path);
+        }
+    }
+
     fn close_tab_by_id(&mut self, id: &str) {
         let was_last = {
             let mut tabs = self.state.tabs.lock();
@@ -951,63 +1097,80 @@ impl TerminalController {
         }
     }
 
-    fn pill_origin_and_height() -> (f64, f64) {
-        let bar = tokens::tab_h();
-        let h = (bar - 6.0).max(24.0);
-        let y = ((bar - h) * 0.5).max(0.0);
-        (y, h)
+    fn doc_tab_origin(bar_h: f64) -> (f64, f64) {
+        let h = (bar_h - 4.0).max(24.0).min(bar_h.max(24.0));
+        (0.0, h)
     }
 
-    fn rebuild_tabs(&mut self) {
+    fn clear_subviews(view: &NSView) {
         unsafe {
-            // Remove prior tab pills only (keep + which is a field on tab_bar).
-            let keep: [*const NSView; 1] = [Retained::as_ptr(&self.btn_add_tab) as *const NSView];
-            let subviews = self.tab_bar.subviews();
-            let mut to_remove = Vec::new();
-            for v in subviews.iter() {
-                let ptr = Retained::as_ptr(&v) as *const NSView;
-                if !keep.contains(&ptr) {
-                    to_remove.push(v);
-                }
-            }
-            for v in to_remove {
+            let subviews: Vec<Retained<NSView>> = view.subviews().iter().collect();
+            for v in subviews {
                 v.removeFromSuperview();
             }
         }
+    }
+
+    fn rebuild_tabs(&mut self) {
+        Self::clear_subviews(&self.tab_doc);
         let tabs = self.state.tabs.lock().clone();
         let focused = self.state.focused_tab_id.lock().clone();
         let prefs = terminal_prefs::load_prefs();
         let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
-        let mut x = 40.0; // after +
+        let bar_h = unsafe { self.tab_bar.frame().size.height }.max(tokens::tab_h());
+        let (tab_y, tab_h) = Self::doc_tab_origin(bar_h);
+        let mut widths = Vec::new();
+        let mut active = 0usize;
         for (i, tab) in tabs.iter().enumerate() {
-            let selected = Some(&tab.id) == focused.as_ref();
-            let title = tab.title.clone();
+            if Some(&tab.id) == focused.as_ref() {
+                active = i;
+            }
             let subagents = self.subagent_counts.get(&tab.id).copied().unwrap_or(0);
             let badge_text = subagent_badge_text(subagents);
             let badge_w = badge_text
                 .as_ref()
                 .map(|t| t.chars().count() as f64 * 6.5 + 12.0)
                 .unwrap_or(0.0);
-            // Title stays centered: grow both sides by the badge slot so it never overlaps.
-            let base_w = (title.chars().count() as f64 * 7.5 + 44.0).clamp(92.0, 188.0);
-            let w = if badge_w > 0.0 { base_w + 2.0 * (badge_w + 4.0) } else { base_w };
-            let (pill_y, pill_h) = Self::pill_origin_and_height();
-            let btn = pill_button(
+            widths.push(tab_layout::session_tab_width(tab.title.chars().count(), badge_w));
+        }
+        let bar_w = unsafe { self.tab_bar.frame().size.width }.max(80.0);
+        let layout = tab_layout::layout_strip(bar_w, &widths, 4.0, 8.0, Some(tab_layout::PLUS_W), Some(active));
+        for (i, tab) in tabs.iter().enumerate() {
+            let selected = Some(&tab.id) == focused.as_ref();
+            let frame = layout.frames[i];
+            let subagents = self.subagent_counts.get(&tab.id).copied().unwrap_or(0);
+            let badge_text = subagent_badge_text(subagents);
+            let badge_w = badge_text
+                .as_ref()
+                .map(|t| t.chars().count() as f64 * 6.5 + 12.0)
+                .unwrap_or(0.0);
+            let btn = doc_tab_button(
                 self.mtm,
-                &title,
-                NSRect::new(NSPoint::new(x, pill_y), NSSize::new(w, pill_h)),
+                &tab.title,
+                NSRect::new(NSPoint::new(frame.x, tab_y), NSSize::new(frame.w, tab_h)),
+                true,
+                false,
             );
-            style_session_pill(
+            style_session_tab(
                 &btn,
                 selected,
                 wb.workbench.ink,
                 wb.workbench.ink_muted,
+                wb.workbench.lowest,
                 wb.workbench.surface,
+                wb.workbench.surface_high,
+                wb.workbench.outline,
             );
-            let close_btn = chrome_button(
+            let close_y = tab_y + ((tab_h - 18.0) * 0.5).max(0.0);
+            let close_btn = doc_tab_button(
                 self.mtm,
                 "×",
-                NSRect::new(NSPoint::new(x + w - 22.0, 6.0), NSSize::new(18.0, 18.0)),
+                NSRect::new(
+                    NSPoint::new(frame.x + frame.w - 22.0, close_y),
+                    NSSize::new(18.0, 18.0),
+                ),
+                true,
+                false,
             );
             tint_chrome_button(
                 &close_btn,
@@ -1027,8 +1190,8 @@ impl TerminalController {
                     close_btn.setTarget(Some(&*target));
                     close_btn.setAction(Some(sel!(termCloseTabAt:)));
                 }
-                self.tab_bar.addSubview(&btn);
-                self.tab_bar.addSubview(&close_btn);
+                self.tab_doc.addSubview(&btn);
+                self.tab_doc.addSubview(&close_btn);
             }
             if let Some(text) = badge_text.as_deref() {
                 let tip = subagent_badge_tooltip(subagents);
@@ -1036,16 +1199,12 @@ impl TerminalController {
                     self.mtm,
                     text,
                     NSRect::new(
-                        NSPoint::new(x + w - 22.0 - badge_w - 4.0, 7.0),
+                        NSPoint::new(frame.x + frame.w - 22.0 - badge_w - 4.0, close_y + 1.0),
                         NSSize::new(badge_w, 16.0),
                     ),
                 );
                 let muted = wb.workbench.ink_muted;
-                let fill = crate::ui::theme::Rgb {
-                    r: (wb.workbench.surface.r * 0.84 + muted.r * 0.16).clamp(0.0, 1.0),
-                    g: (wb.workbench.surface.g * 0.84 + muted.g * 0.16).clamp(0.0, 1.0),
-                    b: (wb.workbench.surface.b * 0.84 + muted.b * 0.16).clamp(0.0, 1.0),
-                };
+                let fill = wb.workbench.surface_high;
                 unsafe {
                     badge.setFont(Some(&crate::ui::fonts::ui_font(tokens::font_small())));
                     badge.setAlignment(objc2_app_kit::NSTextAlignment::Center);
@@ -1054,28 +1213,67 @@ impl TerminalController {
                 }
                 apply_label_ink(&badge, muted);
                 paint_pill(badge.as_ref(), fill, 16.0);
-                { self.tab_bar.addSubview(&badge) };
+                self.tab_doc.addSubview(&badge);
             }
-            x += w + 6.0;
         }
-        // Keep + as a soft pill matching the session strip.
-        let quiet = crate::ui::theme::Rgb {
-            r: (wb.workbench.surface.r * 0.88 + wb.workbench.ink.r * 0.12).clamp(0.0, 1.0),
-            g: (wb.workbench.surface.g * 0.88 + wb.workbench.ink.g * 0.12).clamp(0.0, 1.0),
-            b: (wb.workbench.surface.b * 0.88 + wb.workbench.ink.b * 0.12).clamp(0.0, 1.0),
-        };
-        paint_pill(self.btn_add_tab.as_ref(), quiet, 26.0);
-        self.layout_tab_controls();
+        self.apply_session_strip_layout(&layout, bar_h);
     }
 
-    fn layout_tab_controls(&self) {
+    fn apply_session_strip_layout(&self, layout: &tab_layout::StripLayout, bar_h: f64) {
+        let (_, tab_h) = Self::doc_tab_origin(bar_h);
         unsafe {
-            let (pill_y, pill_h) = Self::pill_origin_and_height();
-            self.btn_add_tab.setFrame(NSRect::new(
-                NSPoint::new(8.0, pill_y),
-                NSSize::new(28.0, pill_h),
+            self.tab_doc.setFrame(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(layout.content_w.max(1.0), bar_h.max(tab_h)),
             ));
+            self.tab_scroll.setFrame(NSRect::new(
+                NSPoint::new(layout.scroll_x, 0.0),
+                NSSize::new(layout.scroll_w.max(1.0), bar_h),
+            ));
+            if let Some(plus_x) = layout.plus_x {
+                let plus = layout.plus_w.max(28.0);
+                self.btn_add_tab.setFrame(NSRect::new(
+                    NSPoint::new(plus_x, ((bar_h - plus) * 0.5).max(0.0)),
+                    NSSize::new(plus, plus),
+                ));
+            }
         }
+        let quiet = {
+            let prefs = terminal_prefs::load_prefs();
+            let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
+            wb.workbench.surface_high
+        };
+        paint_pill(self.btn_add_tab.as_ref(), quiet, layout.plus_w.max(28.0));
+        set_hstrip_offset(&self.tab_scroll, layout.scroll_offset);
+    }
+
+    fn layout_session_strip(&self) {
+        let bar_w = unsafe { self.tab_bar.frame().size.width }.max(80.0);
+        let bar_h = unsafe { self.tab_bar.frame().size.height }.max(tokens::tab_h());
+        let tabs = self.state.tabs.lock().clone();
+        let focused = self.state.focused_tab_id.lock().clone();
+        let mut widths = Vec::new();
+        let mut active = 0usize;
+        for (i, tab) in tabs.iter().enumerate() {
+            if Some(&tab.id) == focused.as_ref() {
+                active = i;
+            }
+            let subagents = self.subagent_counts.get(&tab.id).copied().unwrap_or(0);
+            let badge_w = subagent_badge_text(subagents)
+                .as_ref()
+                .map(|t| t.chars().count() as f64 * 6.5 + 12.0)
+                .unwrap_or(0.0);
+            widths.push(tab_layout::session_tab_width(tab.title.chars().count(), badge_w));
+        }
+        let layout = tab_layout::layout_strip(
+            bar_w,
+            &widths,
+            4.0,
+            8.0,
+            Some(tab_layout::PLUS_W),
+            Some(active),
+        );
+        self.apply_session_strip_layout(&layout, bar_h);
     }
 
     pub fn activate_focused(&mut self) {
@@ -1411,12 +1609,7 @@ impl TerminalController {
         self.open_previews.clear();
         self.selected_rel = None;
         preview_text::set_plain_preview(&self.preview, "");
-        unsafe {
-            let subviews = self.preview_tab_bar.subviews();
-            for v in subviews.iter() {
-                v.removeFromSuperview();
-            }
-        }
+        Self::clear_subviews(&self.preview_tab_doc);
     }
 
     fn sync_preview_session(&self) {
@@ -1530,48 +1723,56 @@ impl TerminalController {
     }
 
     fn rebuild_preview_tabs(&mut self) {
-        unsafe {
-            let subviews = self.preview_tab_bar.subviews();
-            let mut to_remove = Vec::new();
-            for v in subviews.iter() {
-                to_remove.push(v);
-            }
-            for v in to_remove {
-                v.removeFromSuperview();
-            }
-        }
+        Self::clear_subviews(&self.preview_tab_doc);
         let active = self.selected_rel.clone();
         let prefs = terminal_prefs::load_prefs();
         let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
-        let mut x = 6.0;
-        let w = tokens::PREVIEW_TAB_W;
+        let w = tab_layout::PREVIEW_TAB_W;
         let close_w = tokens::PREVIEW_TAB_CLOSE_W;
+        let bar_h = unsafe { self.preview_tab_bar.frame().size.height }.max(tokens::tab_h());
+        let (tab_y, tab_h) = Self::doc_tab_origin(bar_h);
+        let widths = vec![w; self.open_previews.len()];
+        let mut active_idx = 0usize;
+        for (i, path) in self.open_previews.iter().enumerate() {
+            if Some(path) == active.as_ref() {
+                active_idx = i;
+            }
+        }
+        let bar_w = unsafe { self.preview_tab_bar.frame().size.width }.max(40.0);
+        let layout = tab_layout::layout_strip(bar_w, &widths, 4.0, 6.0, None, Some(active_idx));
         for (i, path) in self.open_previews.iter().enumerate() {
             let base = path.rsplit('/').next().unwrap_or(path);
             let selected = Some(path) == active.as_ref();
-            // Reserve trailing × column so the title never paints under the close control.
             let title_max_chars = ((w - close_w - 16.0) / 7.2).floor().max(4.0) as usize;
             let label = truncate_ellipsis(base, title_max_chars);
-            let (pill_y, pill_h) = Self::pill_origin_and_height();
-            let btn = pill_button(
+            let frame = layout.frames[i];
+            let btn = doc_tab_button(
                 self.mtm,
                 &label,
-                NSRect::new(NSPoint::new(x, pill_y), NSSize::new(w, pill_h)),
+                NSRect::new(NSPoint::new(frame.x, tab_y), NSSize::new(frame.w, tab_h)),
+                true,
+                true,
             );
-            style_session_pill(
+            style_session_tab(
                 &btn,
                 selected,
                 wb.workbench.ink,
                 wb.workbench.ink_muted,
+                wb.workbench.lowest,
                 wb.workbench.surface,
+                wb.workbench.surface_high,
+                wb.workbench.outline,
             );
-            let close_btn = chrome_button(
+            let close_y = tab_y + ((tab_h - 18.0) * 0.5).max(0.0);
+            let close_btn = doc_tab_button(
                 self.mtm,
                 "×",
                 NSRect::new(
-                    NSPoint::new(x + w - close_w - 3.0, 6.0),
+                    NSPoint::new(frame.x + frame.w - close_w - 3.0, close_y),
                     NSSize::new(close_w, 18.0),
                 ),
+                true,
+                true,
             );
             tint_chrome_button(
                 &close_btn,
@@ -1597,11 +1798,41 @@ impl TerminalController {
                     close_btn.setTarget(Some(&*target));
                     close_btn.setAction(Some(sel!(termClosePreviewAt:)));
                 }
-                self.preview_tab_bar.addSubview(&btn);
-                self.preview_tab_bar.addSubview(&close_btn);
+                self.preview_tab_doc.addSubview(&btn);
+                self.preview_tab_doc.addSubview(&close_btn);
             }
-            x += w + 4.0;
         }
+        self.apply_preview_strip_layout(&layout, bar_h);
+    }
+
+    fn apply_preview_strip_layout(&self, layout: &tab_layout::StripLayout, bar_h: f64) {
+        unsafe {
+            self.preview_tab_doc.setFrame(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(layout.content_w.max(1.0), bar_h),
+            ));
+            self.preview_tab_scroll.setFrame(NSRect::new(
+                NSPoint::new(layout.scroll_x, 0.0),
+                NSSize::new(layout.scroll_w.max(1.0), bar_h.max(1.0)),
+            ));
+        }
+        set_hstrip_offset(&self.preview_tab_scroll, layout.scroll_offset);
+    }
+
+    fn layout_preview_strip(&self) {
+        if self.open_previews.is_empty() {
+            return;
+        }
+        let bar_w = unsafe { self.preview_tab_bar.frame().size.width }.max(40.0);
+        let bar_h = unsafe { self.preview_tab_bar.frame().size.height }.max(tokens::tab_h());
+        let widths = vec![tab_layout::PREVIEW_TAB_W; self.open_previews.len()];
+        let active = self
+            .open_previews
+            .iter()
+            .position(|p| Some(p) == self.selected_rel.as_ref())
+            .unwrap_or(0);
+        let layout = tab_layout::layout_strip(bar_w, &widths, 4.0, 6.0, None, Some(active));
+        self.apply_preview_strip_layout(&layout, bar_h);
     }
 
     pub fn preview_file(&self, relative: &str) {

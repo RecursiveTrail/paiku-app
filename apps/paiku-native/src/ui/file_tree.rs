@@ -8,7 +8,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
-    define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
+    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSControlTextEditingDelegate, NSMenu, NSMenuItem, NSOutlineView, NSOutlineViewDataSource,
@@ -22,7 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::theme::Rgb;
+use super::theme::{Rgb, ThemePreset};
 use super::tokens;
 
 const MAX_NODES: usize = 400;
@@ -78,6 +78,43 @@ struct TreeSourceIvars {
     quiet: Cell<bool>,
     /// Top-level dir names omitted from the root listing (when applicable).
     hidden_top_level: Cell<&'static [&'static str]>,
+    outline_ptr: Cell<usize>,
+    row_text: Cell<Option<Rgb>>,
+    selected_text: Cell<Option<Rgb>>,
+    selection: Cell<Option<Rgb>>,
+    hover: Cell<Option<Rgb>>,
+    hovered_row: Cell<isize>,
+}
+
+/// Explorer colors. `selection == None` keeps the system highlight.
+#[derive(Clone, Copy)]
+pub struct TreeChrome {
+    pub background: Rgb,
+    pub row_text: Option<Rgb>,
+    pub selected_text: Option<Rgb>,
+    pub selection: Option<Rgb>,
+    pub hover: Option<Rgb>,
+}
+
+pub fn tree_chrome(preset: &ThemePreset) -> TreeChrome {
+    let wb = preset.workbench;
+    if preset.id == "paiku-soft" {
+        TreeChrome {
+            background: wb.surface_low,
+            row_text: Some(wb.ink_muted),
+            selected_text: Some(wb.ink),
+            selection: Some(wb.surface_highest),
+            hover: Some(wb.surface_high),
+        }
+    } else {
+        TreeChrome {
+            background: wb.surface,
+            row_text: None,
+            selected_text: None,
+            selection: None,
+            hover: None,
+        }
+    }
 }
 
 define_class!(
@@ -186,6 +223,49 @@ define_class!(
     }
 
     unsafe impl NSOutlineViewDelegate for TreeSource {
+        #[unsafe(method(outlineView:willDisplayCell:forTableColumn:item:))]
+        fn will_display_cell(
+            &self,
+            outline: &NSOutlineView,
+            cell: &AnyObject,
+            _column: Option<&NSTableColumn>,
+            item: &AnyObject,
+        ) {
+            let Some(row_text) = self.ivars().row_text.get() else {
+                return;
+            };
+            let row = unsafe {
+                let row: NSInteger = msg_send![outline, rowForItem: item];
+                row
+            };
+            let selected = outline.selectedRow() == row;
+            let hovered = self.ivars().hovered_row.get() == row;
+            let text = if selected {
+                self.ivars().selected_text.get().unwrap_or(row_text)
+            } else {
+                row_text
+            };
+            unsafe {
+                let color = text.ns_color();
+                let _: () = msg_send![cell, setTextColor: &*color];
+                if selected {
+                    if let Some(fill) = self.ivars().selection.get() {
+                        let _: () = msg_send![cell, setDrawsBackground: true];
+                        let bg = fill.ns_color();
+                        let _: () = msg_send![cell, setBackgroundColor: &*bg];
+                    }
+                } else if hovered {
+                    if let Some(fill) = self.ivars().hover.get() {
+                        let _: () = msg_send![cell, setDrawsBackground: true];
+                        let bg = fill.ns_color();
+                        let _: () = msg_send![cell, setBackgroundColor: &*bg];
+                    }
+                } else {
+                    let _: () = msg_send![cell, setDrawsBackground: false];
+                }
+            }
+        }
+
         #[unsafe(method(outlineViewSelectionDidChange:))]
         fn selection_did_change(&self, notification: &NSNotification) {
             if self.ivars().quiet.get() {
@@ -256,6 +336,18 @@ define_class!(
             });
         }
     }
+
+    impl TreeSource {
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &objc2_app_kit::NSEvent) {
+            self.note_hover(event, false);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, event: &objc2_app_kit::NSEvent) {
+            self.note_hover(event, true);
+        }
+    }
 );
 
 impl TreeSource {
@@ -270,6 +362,12 @@ impl TreeSource {
             pending: RefCell::new(None),
             quiet: Cell::new(false),
             hidden_top_level: Cell::new(&[]),
+            outline_ptr: Cell::new(0),
+            row_text: Cell::new(None),
+            selected_text: Cell::new(None),
+            selection: Cell::new(None),
+            hover: Cell::new(None),
+            hovered_row: Cell::new(-1),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -365,6 +463,50 @@ impl TreeSource {
     fn set_target(&self, target: *const AnyObject) {
         self.ivars().target.set(Some(target));
     }
+
+    fn note_hover(&self, event: &objc2_app_kit::NSEvent, exited: bool) {
+        if self.ivars().hover.get().is_none() {
+            return;
+        }
+        let ptr = self.ivars().outline_ptr.get();
+        if ptr == 0 {
+            return;
+        }
+        let outline = unsafe { &*(ptr as *const NSOutlineView) };
+        let row = if exited {
+            -1
+        } else {
+            let local = outline.convertPoint_fromView(event.locationInWindow(), None);
+            unsafe {
+                let row: NSInteger = msg_send![outline, rowAtPoint: local];
+                row
+            }
+        };
+        if row == self.ivars().hovered_row.get() {
+            return;
+        }
+        self.ivars().hovered_row.set(row);
+        let view: &NSView = outline;
+        view.setNeedsDisplay(true);
+    }
+
+    fn install_hover_tracking(&self, outline: &NSOutlineView) {
+        self.ivars().outline_ptr.set(outline as *const NSOutlineView as usize);
+        unsafe {
+            let opts = objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
+                | objc2_app_kit::NSTrackingAreaOptions::MouseMoved
+                | objc2_app_kit::NSTrackingAreaOptions::ActiveInActiveApp
+                | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect;
+            let area = objc2_app_kit::NSTrackingArea::initWithRect_options_owner_userInfo(
+                objc2_app_kit::NSTrackingArea::alloc(),
+                outline.bounds(),
+                opts,
+                Some(self),
+                None,
+            );
+            let _: () = msg_send![outline, addTrackingArea: &*area];
+        }
+    }
 }
 
 pub struct FileTreePanel {
@@ -429,6 +571,7 @@ impl FileTreePanel {
             outline.setDelegate(Some(dg));
             scroll.setDocumentView(Some(outline.as_ref()));
         }
+        source.install_hover_tracking(&outline);
 
         Self {
             scroll,
@@ -454,12 +597,20 @@ impl FileTreePanel {
             .unwrap_or_default()
     }
 
-    pub fn apply_theme(&self, bg: Rgb, _fg: Rgb) {
-        let color = bg.ns_color();
+    pub fn apply_theme(&self, chrome: TreeChrome) {
+        let color = chrome.background.ns_color();
+        self.source.ivars().row_text.set(chrome.row_text);
+        self.source.ivars().selected_text.set(chrome.selected_text);
+        self.source.ivars().selection.set(chrome.selection);
+        self.source.ivars().hover.set(chrome.hover);
         unsafe {
             self.scroll.setDrawsBackground(true);
             self.scroll.setBackgroundColor(&color);
             self.outline.setBackgroundColor(&color);
+            if chrome.selection.is_some() {
+                // None = 0. We paint the selected row ourselves.
+                let _: () = msg_send![&*self.outline, setSelectionHighlightStyle: 0i64];
+            }
         }
         self.apply_type_scale();
     }

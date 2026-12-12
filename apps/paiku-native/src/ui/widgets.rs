@@ -1,13 +1,18 @@
 use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, NSObjectProtocol};
+use objc2::{
+    class, define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
+    MainThreadOnly, Message,
+};
 // `class!` / `AnyObject` used by dock template NSImage alloc.
 use objc2_app_kit::{
-    NSBezelStyle, NSBezierPath, NSButton, NSColor, NSFont, NSImage, NSScrollView, NSTextField,
-    NSTextView, NSView,
+    NSBezelStyle, NSBezierPath, NSButton, NSColor, NSCompositingOperation, NSEvent,
+    NSEventModifierFlags, NSFont, NSImage, NSRectFillUsingOperation, NSScrollView,
+    NSTextField, NSTextView, NSTrackingArea, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use std::cell::Cell;
 
 use super::colors;
 use super::theme::Rgb;
@@ -159,63 +164,247 @@ pub fn pill_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retaine
     btn
 }
 
-/// Style a top-level route pill: high-contrast INK fill when selected, quiet cream when inactive.
-pub fn style_pill_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
-    let h = unsafe { btn.frame().size.height }.max(22.0);
-    let view: &NSView = btn;
-    if selected {
-        unsafe {
-            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::font_ui())));
+/// Document tab: rounded top (~10pt), optional 1pt outline on the top and sides.
+/// `cornerRadius = height/2` capsules are not used here.
+pub fn paint_document_tab(view: &NSView, fill: Rgb, border: Option<Rgb>) {
+    const RADIUS: f64 = 10.0;
+    // Non-flipped AppKit layer: max-Y corners are the visual top.
+    const TOP_CORNERS: u64 = (1 << 2) | (1 << 3);
+    unsafe {
+        view.setWantsLayer(true);
+        let layer: Option<&AnyObject> = msg_send![view, layer];
+        if let Some(layer) = layer {
+            let color =
+                NSColor::colorWithCalibratedRed_green_blue_alpha(fill.r, fill.g, fill.b, 1.0);
+            let cg: Option<&CgColor> = msg_send![&*color, CGColor];
+            let _: () = msg_send![layer, setBackgroundColor: cg];
+            let _: () = msg_send![layer, setCornerRadius: RADIUS];
+            let _: () = msg_send![layer, setMaskedCorners: TOP_CORNERS];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+            if let Some(b) = border {
+                let bc = NSColor::colorWithCalibratedRed_green_blue_alpha(b.r, b.g, b.b, 1.0);
+                let bcg: Option<&CgColor> = msg_send![&*bc, CGColor];
+                let _: () = msg_send![layer, setBorderColor: bcg];
+                let _: () = msg_send![layer, setBorderWidth: 1.0_f64];
+            } else {
+                let _: () = msg_send![layer, setBorderWidth: 0.0_f64];
+            }
         }
-        tint_chrome_button(btn, surface);
-        paint_pill_styled(view, ink, None, h);
+    }
+    ensure_tab_join(view, fill, border.is_some());
+}
+
+fn ensure_tab_join(view: &NSView, fill: Rgb, show: bool) {
+    let mut found: Option<Retained<NSView>> = None;
+    unsafe {
+        for sub in view.subviews().iter() {
+            let ident: *const NSString = msg_send![&*sub, identifier];
+            if !ident.is_null() && (*ident).to_string() == "paiku-tab-join" {
+                found = Some(sub);
+                break;
+            }
+        }
+    }
+    if !show {
+        if let Some(cover) = found {
+            unsafe { cover.setHidden(true) };
+        }
+        return;
+    }
+    let bounds = unsafe { view.bounds() };
+    let cover = if let Some(cover) = found {
+        unsafe { cover.setHidden(false) };
+        cover
     } else {
-        unsafe {
-            btn.setFont(Some(&super::fonts::ui_font(tokens::font_ui())));
-        }
-        tint_chrome_button(btn, muted);
-        let quiet = Rgb {
-            r: (surface.r * 0.94 + ink.r * 0.06).clamp(0.0, 1.0),
-            g: (surface.g * 0.94 + ink.g * 0.06).clamp(0.0, 1.0),
-            b: (surface.b * 0.94 + ink.b * 0.06).clamp(0.0, 1.0),
+        let mtm = MainThreadMarker::from(view);
+        let cover = unsafe {
+            let v = NSView::alloc(mtm);
+            let v: Retained<NSView> = msg_send![
+                v,
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(bounds.size.width, 2.0))
+            ];
+            let _: () = msg_send![&*v, setIdentifier: &*NSString::from_str("paiku-tab-join")];
+            view.addSubview(&v);
+            v
         };
-        paint_pill_styled(view, quiet, None, h);
+        cover
+    };
+    unsafe {
+        cover.setFrame(NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(bounds.size.width.max(1.0), 2.0),
+        ));
+    }
+    paint_rgb(&cover, fill);
+}
+
+/// Selected route / session / preview document tab, or a quiet inactive tab.
+pub fn style_document_tab(
+    btn: &NSButton,
+    selected: bool,
+    label_ink: Rgb,
+    muted: Rgb,
+    active_fill: Rgb,
+    idle_fill: Rgb,
+    hover_fill: Rgb,
+    outline: Rgb,
+    bold_size: f64,
+) {
+    let font = if selected {
+        super::fonts::ui_font_bold(bold_size)
+    } else {
+        super::fonts::ui_font(bold_size)
+    };
+    unsafe {
+        btn.setFont(Some(&font));
+    }
+    tint_chrome_button(btn, if selected { label_ink } else { muted });
+    let fill = if selected { active_fill } else { idle_fill };
+    let border = if selected { Some(outline) } else { None };
+    paint_document_tab(btn, fill, border);
+    if let Some(tab) = as_doc_tab(btn) {
+        tab.note_chrome(selected, idle_fill, hover_fill, active_fill, outline);
+        tab.install_tracking();
     }
 }
 
-/// Style a Terminal session/preview tab pill: warm CREAM_DARK + 1pt border when active
-/// (visually subordinate to the solid INK route pill).
-pub fn style_session_pill(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
-    let h = unsafe { btn.frame().size.height }.max(20.0);
-    let view: &NSView = btn;
-    if selected {
-        unsafe {
-            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::font_tree())));
-        }
-        tint_chrome_button(btn, ink);
-        let fill = Rgb {
-            r: (surface.r * 0.91 + ink.r * 0.09).clamp(0.0, 1.0),
-            g: (surface.g * 0.91 + ink.g * 0.09).clamp(0.0, 1.0),
-            b: (surface.b * 0.91 + ink.b * 0.09).clamp(0.0, 1.0),
-        };
-        let border = Rgb {
-            r: (surface.r * 0.80 + ink.r * 0.20).clamp(0.0, 1.0),
-            g: (surface.g * 0.80 + ink.g * 0.20).clamp(0.0, 1.0),
-            b: (surface.b * 0.80 + ink.b * 0.20).clamp(0.0, 1.0),
-        };
-        paint_pill_styled(view, fill, Some(border), h);
-    } else {
-        unsafe {
-            btn.setFont(Some(&super::fonts::ui_font(tokens::font_tree())));
-        }
-        tint_chrome_button(btn, muted);
-        let quiet = Rgb {
-            r: (surface.r * 0.96 + ink.r * 0.04).clamp(0.0, 1.0),
-            g: (surface.g * 0.96 + ink.g * 0.04).clamp(0.0, 1.0),
-            b: (surface.b * 0.96 + ink.b * 0.04).clamp(0.0, 1.0),
-        };
-        paint_pill_styled(view, quiet, None, h);
+pub fn style_mode_tab(
+    btn: &NSButton,
+    selected: bool,
+    ink: Rgb,
+    muted: Rgb,
+    active_fill: Rgb,
+    idle_fill: Rgb,
+    hover_fill: Rgb,
+    outline: Rgb,
+) {
+    style_document_tab(
+        btn,
+        selected,
+        ink,
+        muted,
+        active_fill,
+        idle_fill,
+        hover_fill,
+        outline,
+        tokens::font_ui(),
+    );
+}
+
+pub fn style_session_tab(
+    btn: &NSButton,
+    selected: bool,
+    ink: Rgb,
+    muted: Rgb,
+    active_fill: Rgb,
+    idle_fill: Rgb,
+    hover_fill: Rgb,
+    outline: Rgb,
+) {
+    style_document_tab(
+        btn,
+        selected,
+        ink,
+        muted,
+        active_fill,
+        idle_fill,
+        hover_fill,
+        outline,
+        tokens::font_tree(),
+    );
+}
+
+fn as_doc_tab(btn: &NSButton) -> Option<&DocTab> {
+    let obj = unsafe { &*(btn as *const NSButton as *const AnyObject) };
+    obj.downcast_ref::<DocTab>()
+}
+
+/// Horizontal-only tab strip scroller. Vertical wheel does nothing.
+/// Shift+vertical wheel and horizontal swipes scroll the strip.
+pub fn hstrip(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
+    let strip = HStrip::create(mtm, frame);
+    Retained::into_super(strip)
+}
+
+pub fn hstrip_document(mtm: MainThreadMarker) -> Retained<NSView> {
+    unsafe {
+        let v = NSView::alloc(mtm);
+        let v: Retained<NSView> = msg_send![
+            v,
+            initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(10.0, 10.0))
+        ];
+        v.setWantsLayer(true);
+        v.setClipsToBounds(true);
+        v
     }
+}
+
+pub fn set_hstrip_offset(scroll: &NSScrollView, offset: f64) {
+    pin_hstrip(scroll);
+    unsafe {
+        let clip: *mut AnyObject = msg_send![scroll, contentView];
+        if clip.is_null() {
+            return;
+        }
+        let _: () = msg_send![clip, scrollToPoint: NSPoint::new(offset.max(0.0), 0.0)];
+        let _: () = msg_send![scroll, reflectScrolledClipView: clip];
+    }
+    hide_hstrip_scroller(scroll);
+}
+
+/// Keep the strip's clip the full row. A legacy horizontal scroller must not
+/// reserve ~15pt or draw a bar.
+pub fn pin_hstrip(scroll: &NSScrollView) {
+    unsafe {
+        scroll.setHasHorizontalScroller(false);
+        scroll.setHasVerticalScroller(false);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
+        scroll.setClipsToBounds(true);
+        // NSScrollerStyleOverlay = 1. Hidden as well, so zero height is reserved.
+        let _: () = msg_send![scroll, setScrollerStyle: 1i64];
+    }
+    hide_hstrip_scroller(scroll);
+    unsafe {
+        let bounds = scroll.bounds();
+        let clip: *mut NSView = msg_send![scroll, contentView];
+        if !clip.is_null() {
+            let clip = &*clip;
+            let origin = clip.bounds().origin;
+            clip.setFrame(bounds);
+            clip.setClipsToBounds(true);
+            // setFrame can clear the scroll origin. Put it back.
+            let _: () = msg_send![clip, scrollToPoint: origin];
+        }
+    }
+}
+
+fn hide_hstrip_scroller(scroll: &NSScrollView) {
+    unsafe {
+        let h: Option<Retained<NSView>> = msg_send![scroll, horizontalScroller];
+        if let Some(h) = h {
+            h.setHidden(true);
+            h.setFrame(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(0.0, 0.0),
+            ));
+        }
+        let v: Option<Retained<NSView>> = msg_send![scroll, verticalScroller];
+        if let Some(v) = v {
+            v.setHidden(true);
+        }
+    }
+}
+
+/// Document tab button. Right-click with `menu` set asks the target to open the tab menu.
+pub fn doc_tab_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    frame: NSRect,
+    menu: bool,
+    preview: bool,
+) -> Retained<NSButton> {
+    let tab = DocTab::create(mtm, title, frame, menu, preview);
+    Retained::into_super(tab)
 }
 
 /// Icon-only chrome button (SF Symbol). Falls back to a short title if the symbol is missing.
@@ -255,6 +444,16 @@ pub fn apply_explorer_collapse_icon(btn: &NSButton, collapsed: bool) {
     unsafe {
         btn.setTitle(&NSString::from_str(""));
         btn.setImage(Some(&img));
+        // NSImageScaleNone = 2. Keep the 18pt glyph; do not stretch it into the button.
+        let _: () = msg_send![btn, setImageScaling: 2u64];
+        btn.setBordered(false);
+        btn.setWantsLayer(true);
+        let layer: Option<&AnyObject> = msg_send![btn, layer];
+        if let Some(layer) = layer {
+            let clear = NSColor::clearColor();
+            let cg: Option<&CgColor> = msg_send![&*clear, CGColor];
+            let _: () = msg_send![layer, setBackgroundColor: cg];
+        }
         let _: () = msg_send![btn, setImagePosition: 2u64]; // NSImageOnly
         let _: () = msg_send![btn, setToolTip: &*NSString::from_str(tip)];
     }
@@ -270,6 +469,11 @@ fn dock_template_image(to_left: bool) -> Retained<NSImage> {
     };
     unsafe {
         let _: () = msg_send![&*img, lockFocus];
+        // lockFocus bitmaps start opaque black; a template of that is a black square.
+        NSRectFillUsingOperation(
+            NSRect::new(NSPoint::new(0.0, 0.0), size),
+            NSCompositingOperation::Clear,
+        );
     }
     // Outer rounded rect (panel)
     let frame = NSRect::new(NSPoint::new(1.5, 1.5), NSSize::new(15.0, 15.0));
@@ -357,5 +561,242 @@ pub fn apply_label_ink(field: &NSTextField, ink: Rgb) {
 pub fn tint_chrome_button(btn: &NSButton, ink: Rgb) {
     unsafe {
         btn.setContentTintColor(Some(&ink.ns_color()));
+    }
+}
+
+struct DocTabIvars {
+    menu: Cell<bool>,
+    preview: Cell<bool>,
+    selected: Cell<bool>,
+    idle: Cell<Rgb>,
+    hover: Cell<Rgb>,
+    active_fill: Cell<Rgb>,
+    outline: Cell<Rgb>,
+}
+
+define_class!(
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuDocTab"]
+    #[ivars = DocTabIvars]
+    struct DocTab;
+
+    unsafe impl NSObjectProtocol for DocTab {}
+
+    impl DocTab {
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, _event: &NSEvent) {
+            if !self.ivars().menu.get() {
+                return;
+            }
+            let _keep = self.retain();
+            unsafe {
+                let target: *mut AnyObject = msg_send![self, target];
+                if target.is_null() {
+                    return;
+                }
+                if self.ivars().preview.get() {
+                    let _: () = msg_send![target, termPreviewTabRightClick: self];
+                } else {
+                    let _: () = msg_send![target, termSessionTabRightClick: self];
+                }
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            if self.ivars().selected.get() {
+                return;
+            }
+            paint_document_tab(self.view(), self.ivars().hover.get(), None);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.paint_saved();
+        }
+    }
+);
+
+impl DocTab {
+    fn create(
+        mtm: MainThreadMarker,
+        title: &str,
+        frame: NSRect,
+        menu: bool,
+        preview: bool,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DocTabIvars {
+            menu: Cell::new(menu),
+            preview: Cell::new(preview),
+            selected: Cell::new(false),
+            idle: Cell::new(Rgb { r: 1.0, g: 1.0, b: 1.0 }),
+            hover: Cell::new(Rgb { r: 0.92, g: 0.91, b: 0.91 }),
+            active_fill: Cell::new(Rgb { r: 1.0, g: 1.0, b: 1.0 }),
+            outline: Cell::new(Rgb { r: 0.78, g: 0.78, b: 0.79 }),
+        });
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        unsafe {
+            this.setTitle(&NSString::from_str(title));
+            this.setBezelStyle(NSBezelStyle::Inline);
+            this.setBordered(false);
+            this.setFont(Some(&super::fonts::ui_font(tokens::font_ui())));
+        }
+        this
+    }
+
+    fn view(&self) -> &NSView {
+        unsafe { &*(self as *const Self as *const NSView) }
+    }
+
+    fn note_chrome(&self, selected: bool, idle: Rgb, hover: Rgb, active_fill: Rgb, outline: Rgb) {
+        self.ivars().selected.set(selected);
+        self.ivars().idle.set(idle);
+        self.ivars().hover.set(hover);
+        self.ivars().active_fill.set(active_fill);
+        self.ivars().outline.set(outline);
+    }
+
+    fn paint_saved(&self) {
+        let selected = self.ivars().selected.get();
+        let fill = if selected {
+            self.ivars().active_fill.get()
+        } else {
+            self.ivars().idle.get()
+        };
+        let border = if selected {
+            Some(self.ivars().outline.get())
+        } else {
+            None
+        };
+        paint_document_tab(self.view(), fill, border);
+    }
+
+    fn install_tracking(&self) {
+        let view = self.view();
+        unsafe {
+            let areas: Retained<objc2_foundation::NSArray<NSTrackingArea>> =
+                msg_send![view, trackingAreas];
+            for area in areas.iter() {
+                let _: () = msg_send![view, removeTrackingArea: &*area];
+            }
+            let opts = objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
+                | objc2_app_kit::NSTrackingAreaOptions::ActiveInActiveApp
+                | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect;
+            let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                view.bounds(),
+                opts,
+                Some(self),
+                None,
+            );
+            let _: () = msg_send![view, addTrackingArea: &*area];
+        }
+    }
+}
+
+struct HStripIvars {
+    tiling: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuHStrip"]
+    #[ivars = HStripIvars]
+    struct HStrip;
+
+    unsafe impl NSObjectProtocol for HStrip {}
+
+    impl HStrip {
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+            let dx = unsafe { msg_send![event, scrollingDeltaX] };
+            let dy = unsafe { msg_send![event, scrollingDeltaY] };
+            let dx: f64 = dx;
+            let dy: f64 = dy;
+            let precise: bool = unsafe { msg_send![event, hasPreciseScrollingDeltas] };
+            let scale = if precise { 1.0 } else { 18.0 };
+            let delta = if dx.abs() >= dy.abs() && dx.abs() > 0.01 {
+                dx * scale
+            } else if shift && dy.abs() > 0.01 {
+                dy * scale
+            } else {
+                return;
+            };
+            unsafe {
+                let clip: *mut AnyObject = msg_send![self, contentView];
+                if clip.is_null() {
+                    return;
+                }
+                let bounds: NSRect = msg_send![clip, bounds];
+                let doc: *mut NSView = msg_send![self, documentView];
+                let doc_w = if doc.is_null() {
+                    bounds.size.width
+                } else {
+                    (*doc).frame().size.width
+                };
+                let max_x = (doc_w - bounds.size.width).max(0.0);
+                let next = (bounds.origin.x - delta).clamp(0.0, max_x);
+                let _: () = msg_send![clip, scrollToPoint: NSPoint::new(next, 0.0)];
+                let _: () = msg_send![self, reflectScrolledClipView: clip];
+            }
+            hide_hstrip_scroller(unsafe { &*(self as *const Self as *const NSScrollView) });
+        }
+
+        /// Legacy horizontal scrollers steal ~15pt and overlap the next row.
+        /// Keep the clip the full strip height and hide the scroller.
+        #[unsafe(method(tile))]
+        fn tile(&self) {
+            if self.ivars().tiling.replace(true) {
+                return;
+            }
+            unsafe {
+                let saved: NSRect = msg_send![self, frame];
+                let _: () = msg_send![super(self), tile];
+                let _: () = msg_send![self, setFrame: saved];
+                let scroll = &*(self as *const Self as *const NSScrollView);
+                scroll.setHasHorizontalScroller(false);
+                scroll.setHasVerticalScroller(false);
+                let bounds: NSRect = msg_send![self, bounds];
+                let clip: *mut NSView = msg_send![self, contentView];
+                if !clip.is_null() {
+                    let clip = &*clip;
+                    let mut frame = clip.frame();
+                    if bounds.size.height - frame.size.height > 0.5 {
+                        let origin = clip.bounds().origin;
+                        frame.origin = NSPoint::new(bounds.origin.x, bounds.origin.y);
+                        frame.size = bounds.size;
+                        clip.setFrame(frame);
+                        clip.setClipsToBounds(true);
+                        let _: () = msg_send![clip, scrollToPoint: origin];
+                    } else {
+                        clip.setClipsToBounds(true);
+                    }
+                }
+            }
+            hide_hstrip_scroller(unsafe { &*(self as *const Self as *const NSScrollView) });
+            self.ivars().tiling.set(false);
+        }
+    }
+);
+
+impl HStrip {
+    fn create(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HStripIvars {
+            tiling: Cell::new(false),
+        });
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        unsafe {
+            this.setDrawsBackground(false);
+            this.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+            this.setClipsToBounds(true);
+            // NSScrollElasticityNone = 1 so a vertical wheel does not bounce the strip.
+            let _: () = msg_send![&*this, setVerticalScrollElasticity: 1i64];
+            let _: () = msg_send![&*this, setHorizontalScrollElasticity: 2i64];
+        }
+        pin_hstrip(&this);
+        this
     }
 }

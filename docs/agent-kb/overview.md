@@ -64,6 +64,8 @@ Bundled software-dev team skills (shipped **0.4.20**): `p-ceo` / `p-grill` / `p-
 
 Agent scroll, one-dialog updater, Claude session picker, and subagent badge (shipped **0.4.22**): wheel scrolls full-screen agents; Check for Updates shows one dialog; ⌘⇧O opens the Claude session picker; tab pills show `⚙ N` while subagents run — [`docs/agent-kb/paiku-claude-sessions.md`](paiku-claude-sessions.md).
 
+Terminal workspace chrome (shipped **0.4.24**): Paiku Soft’s terminal is white with dark text and a blue caret. Mode, session, and file tabs are document tabs on separate rows; extra tabs scroll with no scrollbar. Right-click a tab to close it, the others, one side, or all. Chrome is Instrument Sans.
+
 GitHub-style Markdown preview and per-layer font size (shipped **0.4.23**): `.md` previews paint headings, lists, tables, code, links, and local images; Preferences Font size is independent for Workbench, Editor, and Terminal. A missing Terminal folder asks you to choose another.
 
 Terminal / explorer polish (shipped **0.4.21**): TermView Copy/Paste context menu; equal truncated preview pills; explorer rename/delete/copy/reveal/Add to Terminal/Open in Browser; dock collapse icons; IBM Plex Sans chrome — see `2026-12-09-paiku-native-*-requirements.md` under specs.

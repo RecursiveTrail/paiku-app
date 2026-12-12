@@ -1,37 +1,39 @@
-//! Paiku chrome design tokens — formalize the cream workbench look.
+//! Paiku chrome design tokens — Paiku Soft light workspace.
 //!
-//! Values match the shipping cream Paiku chrome (not a third-party design system).
-//! Agents: see `docs/agent-kb/paiku-design-tokens.md`.
+//! Default ramp matches the Terminal workspace mock. Agents: see
+//! `docs/agent-kb/paiku-design-tokens.md`.
+//!
+//! `TERM_HEX` is only a parse fallback. It is not the Paiku Soft terminal color.
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSColor;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Cream workbench chrome ≈ `#F5F0E6`.
-pub const CREAM_HEX: &str = "#F5F0E6";
-pub const CREAM_QUIET_HEX: &str = "#EAE3D5";
-pub const PAPER_HEX: &str = "#FAF7F0";
-pub const HAIRLINE_HEX: &str = "#DDD5C7";
-pub const CREAM_R: f64 = 0xF5 as f64 / 255.0;
-pub const CREAM_G: f64 = 0xF0 as f64 / 255.0;
-pub const CREAM_B: f64 = 0xE6 as f64 / 255.0;
+/// Paiku Soft canvas `#FDF8F8`.
+pub const CREAM_HEX: &str = "#FDF8F8";
+pub const CREAM_QUIET_HEX: &str = "#F7F3F2";
+pub const PAPER_HEX: &str = "#FFFFFF";
+pub const HAIRLINE_HEX: &str = "#C7C6CA";
+pub const CREAM_R: f64 = 0xFD as f64 / 255.0;
+pub const CREAM_G: f64 = 0xF8 as f64 / 255.0;
+pub const CREAM_B: f64 = 0xF8 as f64 / 255.0;
 
-/// Slightly darker cream for selected rows / pressed chrome.
-pub const CREAM_DARK_R: f64 = 0.90;
-pub const CREAM_DARK_G: f64 = 0.86;
-pub const CREAM_DARK_B: f64 = 0.78;
+/// Surface-high hover `#EBE7E7`.
+pub const CREAM_DARK_R: f64 = 0xEB as f64 / 255.0;
+pub const CREAM_DARK_G: f64 = 0xE7 as f64 / 255.0;
+pub const CREAM_DARK_B: f64 = 0xE7 as f64 / 255.0;
 
-/// Primary ink for labels and soft chrome text.
-pub const INK_R: f64 = 0.15;
-pub const INK_G: f64 = 0.14;
-pub const INK_B: f64 = 0.13;
+/// Ink `#1C1B1B`.
+pub const INK_R: f64 = 0x1C as f64 / 255.0;
+pub const INK_G: f64 = 0x1B as f64 / 255.0;
+pub const INK_B: f64 = 0x1B as f64 / 255.0;
 
-/// Soft slate accent (links / focus — not purple).
-pub const ACCENT_R: f64 = 0.25;
-pub const ACCENT_G: f64 = 0.35;
-pub const ACCENT_B: f64 = 0.45;
+/// Accent `#0051D5`.
+pub const ACCENT_R: f64 = 0x00 as f64 / 255.0;
+pub const ACCENT_G: f64 = 0x51 as f64 / 255.0;
+pub const ACCENT_B: f64 = 0xD5 as f64 / 255.0;
 
-/// Terminal grid background (charcoal).
+/// Parse fallback only — not the Paiku Soft grid (that is `#FFFFFF`).
 pub const TERM_HEX: &str = "#1F242E";
 pub const TERM_FG_HEX: &str = "#E6E9EF";
 pub const TERM_CURSOR_HEX: &str = "#A8C080";
