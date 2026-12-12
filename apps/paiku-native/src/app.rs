@@ -4363,8 +4363,8 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
     let mut x = 12.0 + folder_w + 10.0;
     for (label, action, item_route) in items {
         let selected = item_route == route;
-        let tab_h = (nav_h - 4.0).max(26.0);
-        let tab_y = 0.0;
+        let full_h = (nav_h - 4.0).max(26.0);
+        let (tab_y, tab_h) = tab_layout::folder_tab_frame(0.0, full_h, selected);
         let btn = doc_tab_button(
             mtm,
             label,
@@ -4378,7 +4378,7 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
             wb.workbench.ink,
             wb.workbench.ink_muted,
             wb.workbench.surface,
-            wb.workbench.surface_low,
+            wb.workbench.surface,
             wb.workbench.surface_high,
             wb.workbench.outline,
         );
@@ -4398,11 +4398,23 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
             wb.workbench.ink,
             wb.workbench.ink_muted,
             wb.workbench.surface,
-            wb.workbench.surface_low,
+            wb.workbench.surface,
             wb.workbench.surface_high,
             wb.workbench.outline,
         );
         x += w + 2.0;
+    }
+    // The rule paints over the lifted inactive tabs. The selected tab (y = 0,
+    // full height) is brought back in front so it still opens through the line.
+    unsafe {
+        nav.addSubview(&line);
+        let subs: Vec<Retained<NSView>> = nav.subviews().iter().collect();
+        for v in subs {
+            let frame = v.frame();
+            if frame.origin.y < 1.0 && frame.size.height > 20.0 {
+                nav.addSubview(&v);
+            }
+        }
     }
     nav
 }

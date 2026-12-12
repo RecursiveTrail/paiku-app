@@ -254,6 +254,23 @@ pub fn session_body_rule_y(session_y: f64) -> f64 {
     (session_y - 1.0).max(0.0)
 }
 
+/// Y of an item centered in a row. `row_y` is the row's bottom in AppKit coordinates.
+pub fn centered_in_row(row_y: f64, row_h: f64, item_h: f64) -> f64 {
+    let item_h = item_h.min(row_h).max(0.0);
+    row_y + ((row_h - item_h) * 0.5).max(0.0)
+}
+
+/// Inactive folder tabs sit 2pt above the strip bottom so the 1pt rule stays
+/// visible. The selected tab stays on that edge and opens through the rule.
+pub fn folder_tab_frame(origin_y: f64, height: f64, selected: bool) -> (f64, f64) {
+    if selected {
+        (origin_y, height)
+    } else {
+        let lift = 2.0_f64.min(height * 0.25);
+        (origin_y + lift, (height - lift).max(16.0))
+    }
+}
+
 pub fn terminal_rows(root_h: f64, tab_h: f64) -> TerminalRows {
     let root_h = root_h.max(0.0);
     let tab_h = tab_h.clamp(0.0, root_h);
@@ -509,5 +526,12 @@ mod tests {
         assert!((rule_y + 1.0 - rows.session_y).abs() < 0.01);
         assert!(rule_y + 1.0 <= rows.body_y + rows.body_h + 0.01);
         assert!(rule_y >= rows.body_y);
+        let (idle_y, idle_h) = folder_tab_frame(0.0, 32.0, false);
+        assert!(idle_y >= 2.0, "inactive tabs clear the 1pt rule");
+        assert!(idle_y + idle_h <= 32.0 + 0.01);
+        let (active_y, active_h) = folder_tab_frame(0.0, 32.0, true);
+        assert!((active_y - 0.0).abs() < 0.01);
+        assert!(active_h > idle_h);
+        assert!((centered_in_row(10.0, 30.0, 16.0) - 17.0).abs() < 0.01);
     }
 }

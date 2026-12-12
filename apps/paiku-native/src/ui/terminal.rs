@@ -17,7 +17,8 @@ use crate::ui::tab_layout::{self, TabCloseCmd};
 use crate::ui::widgets::{
     apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, chrome_button,
     add_tab_button, configure_scroll_no_hscroll, configure_wrapping_text_view, doc_tab_button,
-    hairline, hstrip, hstrip_document, icon_button, paint_cream, paint_pill, paint_rgb,
+    hairline, hstrip, hstrip_document, icon_button, paint_clear, paint_cream, paint_pill,
+    paint_rgb,
     rounded_button,
     set_hstrip_offset, style_add_tab_button, style_session_tab, tint_chrome_button,
 };
@@ -59,6 +60,8 @@ pub struct TerminalController {
     tab_doc: Retained<NSView>,
     tree_bg: Retained<NSView>,
     workspace_label: Retained<NSTextField>,
+    /// 1pt rule under the folder-name header, above the file list.
+    tree_header_rule: Retained<NSView>,
     status: Retained<NSTextField>,
     btn_prefs: Retained<NSButton>,
     btn_tree: Retained<NSButton>,
@@ -73,6 +76,8 @@ pub struct TerminalController {
     btn_preview_copy: Retained<NSButton>,
     preview_menu: Retained<NSMenu>,
     preview_tab_bar: Retained<NSView>,
+    /// 1pt rule under the file-name strip, same job as the mode-header line.
+    preview_rule: Retained<NSView>,
     preview_tab_scroll: Retained<NSScrollView>,
     preview_tab_doc: Retained<NSView>,
     split_tree: Retained<PaneSplitter>,
@@ -246,6 +251,15 @@ impl TerminalController {
             f.setStringValue(&NSString::from_str("No folder"));
             f
         };
+        let tree_header_rule = hairline(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 1.0)),
+            crate::ui::theme::Rgb {
+                r: 0xC7 as f64 / 255.0,
+                g: 0xC6 as f64 / 255.0,
+                b: 0xCA as f64 / 255.0,
+            },
+        );
 
         let btn_prefs = rounded_button(mtm, "Prefs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
         let btn_tree = icon_button(
@@ -281,6 +295,26 @@ impl TerminalController {
         let preview_tab_doc = hstrip_document(mtm);
         unsafe {
             preview_tab_scroll.setDocumentView(Some(preview_tab_doc.as_ref()));
+            preview_tab_scroll.setDrawsBackground(false);
+            let clip: *mut AnyObject = msg_send![&*preview_tab_scroll, contentView];
+            if !clip.is_null() {
+                let _: () = msg_send![clip, setDrawsBackground: false];
+            }
+            paint_clear(preview_tab_doc.as_ref());
+            preview_tab_bar.addSubview(&preview_tab_scroll);
+        }
+        let preview_rule = hairline(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 1.0)),
+            crate::ui::theme::Rgb {
+                r: 0xC7 as f64 / 255.0,
+                g: 0xC6 as f64 / 255.0,
+                b: 0xCA as f64 / 255.0,
+            },
+        );
+        unsafe {
+            // Rule sits behind the (clear) scroller so the active file tab can cover it.
+            preview_tab_bar.addSubview(&preview_rule);
             preview_tab_bar.addSubview(&preview_tab_scroll);
         }
         let split_tree = PaneSplitter::new(mtm, SPLIT_TREE);
@@ -294,6 +328,7 @@ impl TerminalController {
             root.addSubview(&tab_bar);
             root.addSubview(&tree_bg);
             root.addSubview(&workspace_label);
+            root.addSubview(&tree_header_rule);
             // Collapse/Expand must live on root (not the hidden toolbar) so it stays visible.
             root.addSubview(&btn_tree);
             root.addSubview(file_tree.view());
@@ -332,6 +367,7 @@ impl TerminalController {
             tab_doc,
             tree_bg,
             workspace_label,
+            tree_header_rule,
             status,
             btn_prefs,
             btn_tree,
@@ -346,6 +382,7 @@ impl TerminalController {
             btn_preview_copy,
             preview_menu,
             preview_tab_bar,
+            preview_rule,
             preview_tab_scroll,
             preview_tab_doc,
             split_tree,
@@ -391,9 +428,14 @@ impl TerminalController {
         paint_rgb(&self.tab_bar, workbench.workbench.surface);
         paint_rgb(&self.tab_doc, workbench.workbench.surface);
         paint_rgb(&self.session_rule, workbench.workbench.outline_or_line());
+        paint_rgb(
+            &self.tree_header_rule,
+            workbench.workbench.outline_or_line(),
+        );
         // File tabs are the top of the editor column: the strip matches the editor.
         paint_rgb(&self.preview_tab_bar, editor.editor.background);
-        paint_rgb(&self.preview_tab_doc, editor.editor.background);
+        paint_clear(&self.preview_tab_doc);
+        paint_rgb(&self.preview_rule, editor.editor.border);
         apply_label_ink(&self.workspace_label, workbench.workbench.ink);
         let tree = crate::ui::file_tree::tree_chrome(workbench);
         paint_rgb(&self.tree_bg, tree.background);
@@ -447,6 +489,41 @@ impl TerminalController {
         self.file_tree.install_context_menu(self.mtm, target);
         self.rebuild_tabs();
         self.reload_tree();
+        self.install_term_link_hook();
+    }
+
+    fn install_term_link_hook(&mut self) {
+        let ctx = self as *mut Self as usize;
+        crate::term_view::set_link_hook(ctx, Self::on_term_link_hook);
+    }
+
+    fn on_term_link_hook(ctx: usize, token: String) {
+        if ctx == 0 {
+            return;
+        }
+        // The address is registered after this controller is stored for the
+        // process lifetime. Command-click dispatches onto the next main-queue
+        // turn, so nothing else is borrowing the controller.
+        let this = unsafe { &mut *(ctx as *mut Self) };
+        this.open_term_link(token);
+    }
+
+    /// Command-click in the grid: workspace file → preview, http(s) → default browser.
+    fn open_term_link(&mut self, token: String) {
+        let root = self.state.workspace_cwd.lock().clone();
+        match crate::link_token::resolve(root.as_deref(), &token) {
+            crate::link_token::LinkResolve::Url(url) => {
+                if let Err(err) = crate::updater::open_url(&url) {
+                    self.set_status(&format!("Could not open link: {err}"));
+                }
+            }
+            crate::link_token::LinkResolve::File(rel) => {
+                self.open_or_focus_preview(&rel);
+            }
+            crate::link_token::LinkResolve::Missing
+            | crate::link_token::LinkResolve::Escapes
+            | crate::link_token::LinkResolve::Ignore => {}
+        }
     }
 
     fn install_preview_context_menu(&mut self, target: &AnyObject) {
@@ -631,12 +708,23 @@ impl TerminalController {
             // preview tabs and the terminal grid.
             let tree_header_h = rows.column_header_h;
             let tree_list_h = (body_h - tree_header_h).max(0.0);
+            let header_y = body_y + tree_list_h;
+            let label_h = (tokens::font_ui() + 4.0).min(tree_header_h);
             self.workspace_label.setFrame(NSRect::new(
-                NSPoint::new(tokens::SPACE_2, body_y + tree_list_h),
-                NSSize::new((tw - 80.0).max(0.0), tree_header_h),
+                NSPoint::new(
+                    14.0,
+                    tab_layout::centered_in_row(header_y, tree_header_h, label_h),
+                ),
+                NSSize::new((tw - 52.0).max(0.0), label_h),
             ));
             self.workspace_label.setHidden(self.explorer_collapsed);
+            self.tree_header_rule.setFrame(NSRect::new(
+                NSPoint::new(0.0, header_y),
+                NSSize::new(tw.max(0.0), 1.0),
+            ));
+            self.tree_header_rule.setHidden(false);
             apply_explorer_collapse_icon(&self.btn_tree, self.explorer_collapsed);
+            let btn_h = 24.0;
             self.btn_tree.setFrame(NSRect::new(
                 NSPoint::new(
                     if self.explorer_collapsed {
@@ -644,9 +732,9 @@ impl TerminalController {
                     } else {
                         (tw - 32.0).max(4.0)
                     },
-                    body_y + tree_list_h + 2.0,
+                    tab_layout::centered_in_row(header_y, tree_header_h, btn_h),
                 ),
-                NSSize::new(28.0, 24.0),
+                NSSize::new(28.0, btn_h),
             ));
             self.btn_tree.setHidden(false);
             self.file_tree.scroll.setFrame(NSRect::new(
@@ -667,6 +755,11 @@ impl TerminalController {
                 NSSize::new(pw, preview_tabs_h),
             ));
             self.preview_tab_bar.setHidden(!preview_visible);
+            self.preview_rule.setFrame(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(pw.max(0.0), 1.0),
+            ));
+            self.preview_rule.setHidden(!preview_visible);
             self.preview_scroll.setFrame(NSRect::new(
                 NSPoint::new(preview_x, body_y),
                 NSSize::new(pw, preview_body_h),
@@ -715,6 +808,10 @@ impl TerminalController {
         self.refresh_status_visibility();
         self.layout_session_strip();
         self.layout_preview_strip();
+        unsafe {
+            self.root.addSubview(&self.tree_header_rule);
+            self.root.addSubview(&self.session_rule);
+        }
     }
 
     fn tree_bg_frame(&self, tw: f64, body_y: f64, body_h: f64) {
@@ -1177,10 +1274,11 @@ impl TerminalController {
                 .as_ref()
                 .map(|t| t.chars().count() as f64 * 6.5 + 12.0)
                 .unwrap_or(0.0);
+            let (ty, th) = tab_layout::folder_tab_frame(tab_y, tab_h, selected);
             let btn = doc_tab_button(
                 self.mtm,
                 &tab.title,
-                NSRect::new(NSPoint::new(frame.x, tab_y), NSSize::new(frame.w, tab_h)),
+                NSRect::new(NSPoint::new(frame.x, ty), NSSize::new(frame.w, th)),
                 true,
                 false,
             );
@@ -1190,11 +1288,11 @@ impl TerminalController {
                 wb.workbench.ink,
                 wb.workbench.ink_muted,
                 wb.workbench.lowest,
-                wb.workbench.surface,
                 wb.workbench.surface_high,
+                wb.workbench.surface_highest,
                 wb.workbench.outline,
             );
-            let close_y = tab_y + ((tab_h - 18.0) * 0.5).max(0.0);
+            let close_y = ty + ((th - 18.0) * 0.5).max(0.0);
             let close_btn = doc_tab_button(
                 self.mtm,
                 "×",
@@ -1765,7 +1863,8 @@ impl TerminalController {
         let idle = crate::ui::theme::editor_tab_idle(ed.background, ed.foreground);
         let hover = crate::ui::theme::editor_tab_hover(ed.background, ed.foreground);
         paint_rgb(&self.preview_tab_bar, ed.background);
-        paint_rgb(&self.preview_tab_doc, ed.background);
+        paint_clear(&self.preview_tab_doc);
+        paint_rgb(&self.preview_rule, ed.border);
         let w = tab_layout::PREVIEW_TAB_W;
         let close_w = tokens::PREVIEW_TAB_CLOSE_W;
         let bar_h = unsafe { self.preview_tab_bar.frame().size.height }.max(tokens::tab_h());
@@ -1785,10 +1884,11 @@ impl TerminalController {
             let title_max_chars = ((w - close_w - 16.0) / 7.2).floor().max(4.0) as usize;
             let label = truncate_ellipsis(base, title_max_chars);
             let frame = layout.frames[i];
+            let (ty, th) = tab_layout::folder_tab_frame(tab_y, tab_h, selected);
             let btn = doc_tab_button(
                 self.mtm,
                 &label,
-                NSRect::new(NSPoint::new(frame.x, tab_y), NSSize::new(frame.w, tab_h)),
+                NSRect::new(NSPoint::new(frame.x, ty), NSSize::new(frame.w, th)),
                 true,
                 true,
             );
@@ -1802,7 +1902,7 @@ impl TerminalController {
                 hover,
                 ed.border,
             );
-            let close_y = tab_y + ((tab_h - 18.0) * 0.5).max(0.0);
+            let close_y = ty + ((th - 18.0).max(0.0) * 0.5);
             let close_btn = doc_tab_button(
                 self.mtm,
                 "×",
@@ -2051,7 +2151,7 @@ impl TerminalController {
             .is_some_and(|p| is_browser_openable_path(p))
     }
 
-    /// Open tree context file in the user's default browser / OS handler.
+    /// Open tree context file with the default web browser (the https:// handler).
     pub fn tree_open_in_browser(&self) -> Result<(), String> {
         let (rel, is_dir) = self
             .file_tree
@@ -2073,7 +2173,7 @@ impl TerminalController {
         if !abs.is_file() {
             return Err(format!("File not found: {}", abs.display()));
         }
-        open_path_default(&abs)
+        open_path_in_browser(&abs)
     }
 
     pub fn preview_open_in_browser(&self) -> Result<(), String> {
@@ -2094,7 +2194,7 @@ impl TerminalController {
         if !abs.is_file() {
             return Err(format!("File not found: {}", abs.display()));
         }
-        open_path_default(&abs)
+        open_path_in_browser(&abs)
     }
 
     /// Rename outline target; returns Err for UI alert.
@@ -2257,6 +2357,12 @@ impl TerminalController {
     }
 }
 
+impl Drop for TerminalController {
+    fn drop(&mut self) {
+        crate::term_view::clear_link_hook(self as *mut Self as usize);
+    }
+}
+
 /// Subagent badge capsule text (`⚙ 2`); `None` at 0 (badge hidden).
 pub fn subagent_badge_text(count: usize) -> Option<String> {
     (count > 0).then(|| format!("⚙ {count}"))
@@ -2285,18 +2391,8 @@ pub fn is_browser_openable_path(path: &str) -> bool {
     )
 }
 
-fn open_path_default(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new("open")
-        .arg(path)
-        .status()
-        .map_err(|e| e.to_string())
-        .and_then(|st| {
-            if st.success() {
-                Ok(())
-            } else {
-                Err(format!("open failed with status {st}"))
-            }
-        })
+fn open_path_in_browser(path: &std::path::Path) -> Result<(), String> {
+    crate::updater::open_file_with_default_browser(path)
 }
 
 fn shell_single_quote(s: &str) -> String {

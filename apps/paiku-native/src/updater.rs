@@ -1,5 +1,7 @@
 //! GitHub Releases update check + deferred Install & Restart for native Paiku.
 
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSString, NSURL};
 use paiku_host::restart_state::{self, RestartState, RestartTerminal};
 use serde::Deserialize;
 use std::ffi::OsString;
@@ -263,6 +265,40 @@ pub fn open_url(url: &str) -> Result<(), String> {
         .status()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Open a file with the application `NSWorkspace` uses for `https://` URLs.
+/// `open <file>` follows the extension's default app (Xcode for Markdown).
+pub fn open_file_with_default_browser(path: &Path) -> Result<(), String> {
+    let app = https_handler_app_path()?;
+    let status = Command::new("open")
+        .arg("-a")
+        .arg(&app)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("browser open failed with status {status}"))
+    }
+}
+
+fn https_handler_app_path() -> Result<String, String> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let probe = NSURL::URLWithString(&NSString::from_str("https://example.com"))
+        .ok_or_else(|| "Could not resolve a browser for https://".to_string())?;
+    let app_url = workspace
+        .URLForApplicationToOpenURL(&probe)
+        .ok_or_else(|| "No application is registered to open https:// URLs".to_string())?;
+    app_url
+        .path()
+        .map(|p| p.to_string())
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "The https:// application has no path".to_string())
 }
 
 pub fn deferred_install_script() -> &'static str {

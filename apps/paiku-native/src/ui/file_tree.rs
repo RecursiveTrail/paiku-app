@@ -12,11 +12,15 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSControlTextEditingDelegate, NSMenu, NSMenuItem, NSOutlineView, NSOutlineViewDataSource,
-    NSOutlineViewDelegate, NSScrollView, NSTableColumn, NSTableViewStyle, NSView,
+    NSAttributedStringNSExtendedStringDrawing, NSBezierPath, NSColor, NSControlTextEditingDelegate,
+    NSGraphicsContext, NSMenu, NSMenuItem, NSOutlineView, NSOutlineViewDataSource,
+    NSOutlineViewDelegate, NSScrollView, NSStringDrawingOptions, NSTableColumn, NSTableViewStyle,
+    NSTextFieldCell, NSView,
 };
 use objc2_foundation::{
-    NSEdgeInsets, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString,
+    NSAttributedString, NSEdgeInsets, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect,
+    NSSize,
+    NSString,
 };
 use paiku_host::workspace_fs::{self, EntryKind};
 use std::cell::{Cell, RefCell};
@@ -510,6 +514,91 @@ impl TreeSource {
     }
 }
 
+struct TreeCellIvars {
+    _pad: Cell<u8>,
+}
+
+define_class!(
+    #[unsafe(super(NSTextFieldCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuTreeCell"]
+    #[ivars = TreeCellIvars]
+    struct PaikuTreeCell;
+
+    unsafe impl NSObjectProtocol for PaikuTreeCell {}
+
+    impl PaikuTreeCell {
+        /// The cell's own title draw sits on a baseline, so a shorter title rect
+        /// never centers the glyphs in the row. Draw the cell's attributed title
+        /// in a line box centered on the row. `stringValue` is empty here; the
+        /// outline puts the name on the cell object, which `attributedStringValue`
+        /// reads.
+        #[unsafe(method(drawInteriorWithFrame:inView:))]
+        fn draw_interior_with_frame_in_view(&self, bounds: NSRect, control_view: Option<&NSView>) {
+            let draws_bg: bool = unsafe { msg_send![self, drawsBackground] };
+            if draws_bg {
+                let bg: Option<Retained<NSColor>> = unsafe { msg_send![self, backgroundColor] };
+                if let Some(bg) = bg {
+                    bg.setFill();
+                    NSBezierPath::fillRect(bounds);
+                }
+            }
+            let title: NSRect = unsafe { msg_send![super(self), titleRectForBounds: bounds] };
+            let attr: Retained<NSAttributedString> =
+                unsafe { msg_send![self, attributedStringValue] };
+            if attr.length() == 0 || title.size.width < 1.0 {
+                unsafe {
+                    let _: () = msg_send![self, setDrawsBackground: false];
+                    let _: () = msg_send![
+                        super(self),
+                        drawInteriorWithFrame: bounds,
+                        inView: control_view
+                    ];
+                    if draws_bg {
+                        let _: () = msg_send![self, setDrawsBackground: true];
+                    }
+                }
+                return;
+            }
+            let opts = NSStringDrawingOptions::UsesLineFragmentOrigin
+                | NSStringDrawingOptions::UsesFontLeading
+                | NSStringDrawingOptions::TruncatesLastVisibleLine;
+            let measured = attr.boundingRectWithSize_options_context(
+                NSSize::new(title.size.width, bounds.size.height.max(1.0)),
+                opts,
+                None,
+            );
+            let text_h = measured.size.height.max(1.0).min(bounds.size.height);
+            let y = bounds.origin.y + ((bounds.size.height - text_h) * 0.5).max(0.0);
+            let line = NSRect::new(
+                NSPoint::new(title.origin.x, y),
+                NSSize::new(title.size.width, text_h),
+            );
+            let ctx = NSGraphicsContext::currentContext();
+            if let Some(ref ctx) = ctx {
+                ctx.saveGraphicsState();
+                NSBezierPath::clipRect(NSRect::new(
+                    NSPoint::new(title.origin.x, bounds.origin.y),
+                    NSSize::new(title.size.width, bounds.size.height),
+                ));
+            }
+            attr.drawWithRect_options_context(line, opts, None);
+            if let Some(ref ctx) = ctx {
+                ctx.restoreGraphicsState();
+            }
+        }
+    }
+);
+
+impl PaikuTreeCell {
+    fn create(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TreeCellIvars {
+            _pad: Cell::new(0),
+        });
+        unsafe { msg_send![super(this), initTextCell: &*NSString::from_str("")] }
+    }
+}
+
 pub struct FileTreePanel {
     pub scroll: Retained<NSScrollView>,
     outline: Retained<NSOutlineView>,
@@ -568,6 +657,8 @@ impl FileTreePanel {
             o.setAllowsMultipleSelection(false);
             o.setAllowsEmptySelection(true);
             o.setBackgroundColor(&tokens::cream());
+            let cell = PaikuTreeCell::create(mtm);
+            let _: () = msg_send![&*column, setDataCell: &*cell];
             o
         };
 

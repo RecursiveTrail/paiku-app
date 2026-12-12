@@ -1,17 +1,17 @@
 //! Paint a parsed GitHub Flavored Markdown document into an `NSTextView`.
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAttributedStringAttachmentConveniences, NSBackgroundColorAttributeName, NSColor, NSFont,
     NSFontAttributeName, NSFontManager, NSFontTraitMask, NSForegroundColorAttributeName, NSImage,
     NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
-    NSStrikethroughStyleAttributeName, NSTextAttachment, NSTextView,
-    NSUnderlineStyleAttributeName,
+    NSStrikethroughStyleAttributeName, NSTextAttachment, NSTextDelegate, NSTextView,
+    NSTextViewDelegate, NSUnderlineStyleAttributeName,
 };
 use objc2_foundation::{
-    NSAttributedString, NSMutableAttributedString, NSNumber, NSRange, NSString, NSURL,
+    NSAttributedString, NSMutableAttributedString, NSNumber, NSRange, NSString, NSURL, NSUInteger,
 };
 use paiku_host::markdown_preview::{
     openable_http_url, parse_markdown, resolve_local_image, ImageSource, MdBlock, MdDoc, MdInline,
@@ -614,6 +614,7 @@ fn code_tint(bg: Rgb8, dark: bool) -> Rgb8 {
 }
 
 fn apply_markdown_storage(tv: &NSTextView, attr: &NSMutableAttributedString, width: f64) {
+    install_markdown_link_clicks(tv);
     unsafe {
         let _: () = msg_send![tv, setRichText: true];
         let _: () = msg_send![tv, setUsesFontPanel: false];
@@ -646,4 +647,71 @@ fn apply_markdown_storage(tv: &NSTextView, attr: &NSMutableAttributedString, wid
             tv.setString(&attr.string());
         }
     }
+}
+
+struct MarkdownLinkIvars {
+    _pad: std::cell::Cell<u8>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuMarkdownLinkDelegate"]
+    #[ivars = MarkdownLinkIvars]
+    struct MarkdownLinkDelegate;
+
+    unsafe impl NSObjectProtocol for MarkdownLinkDelegate {}
+
+    unsafe impl NSTextDelegate for MarkdownLinkDelegate {}
+
+    unsafe impl NSTextViewDelegate for MarkdownLinkDelegate {
+        /// A read-only `NSTextView` does not follow `NSLink` clicks on its own.
+        #[unsafe(method(textView:clickedOnLink:atIndex:))]
+        fn clicked_on_link(
+            &self,
+            _text_view: &NSTextView,
+            link: &AnyObject,
+            _char_index: NSUInteger,
+        ) -> Bool {
+            let Some(url) = markdown_link_target(link) else {
+                return false.into();
+            };
+            let Some(http) = openable_http_url(&url) else {
+                return false.into();
+            };
+            let _ = crate::updater::open_url(http);
+            true.into()
+        }
+    }
+);
+
+fn markdown_link_target(link: &AnyObject) -> Option<String> {
+    if let Some(url) = link.downcast_ref::<NSURL>() {
+        return url.absoluteString().map(|s| s.to_string());
+    }
+    link.downcast_ref::<NSString>().map(|s| s.to_string())
+}
+
+/// The text view does not retain its delegate, so this object is leaked once.
+fn install_markdown_link_clicks(tv: &NSTextView) {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    static SLOT: AtomicPtr<MarkdownLinkDelegate> = AtomicPtr::new(std::ptr::null_mut());
+    let existing = SLOT.load(Ordering::Acquire);
+    let delegate = if existing.is_null() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let created = MarkdownLinkDelegate::alloc(mtm).set_ivars(MarkdownLinkIvars {
+            _pad: std::cell::Cell::new(0),
+        });
+        let created: Retained<MarkdownLinkDelegate> = unsafe { msg_send![super(created), init] };
+        let raw = Retained::as_ptr(&created);
+        std::mem::forget(created);
+        SLOT.store(raw as *mut MarkdownLinkDelegate, Ordering::Release);
+        unsafe { &*raw }
+    } else {
+        unsafe { &*existing }
+    };
+    let proto = ProtocolObject::<dyn NSTextViewDelegate>::from_ref(delegate);
+    tv.setDelegate(Some(&proto));
 }

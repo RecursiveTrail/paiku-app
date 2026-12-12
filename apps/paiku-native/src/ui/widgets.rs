@@ -108,6 +108,20 @@ pub fn paint_card(view: &NSView, fill: Rgb, border: Rgb, radius: f64) {
     }
 }
 
+/// Clear layer fill so a rule behind this view can show through.
+pub fn paint_clear(view: &NSView) {
+    unsafe {
+        view.setWantsLayer(true);
+        let layer: Option<&AnyObject> = msg_send![view, layer];
+        if let Some(layer) = layer {
+            let clear = NSColor::clearColor();
+            let cg: Option<&CgColor> = msg_send![&*clear, CGColor];
+            let _: () = msg_send![layer, setBackgroundColor: cg];
+            let _: () = msg_send![layer, setOpaque: false];
+        }
+    }
+}
+
 pub fn paint_cream(view: &NSView) {
     paint_opaque(view, tokens::CREAM_R, tokens::CREAM_G, tokens::CREAM_B);
 }
@@ -209,8 +223,14 @@ fn hide_named_subview(view: &NSView, ident: &str) {
 
 /// Folder-tab path. `view_flipped` follows `NSView::isFlipped`: y = 0 is the
 /// visual top when flipped, and the visual bottom otherwise. Only the visual
-/// top corners are rounded.
-fn folder_tab_path(bounds: NSRect, radius: f64, view_flipped: bool) -> Retained<NSBezierPath> {
+/// top corners are rounded. When `close` is false, the visual bottom edge is
+/// omitted so stroking paints only the visual top and two sides.
+fn folder_tab_path_inner(
+    bounds: NSRect,
+    radius: f64,
+    view_flipped: bool,
+    close: bool,
+) -> Retained<NSBezierPath> {
     let path = NSBezierPath::bezierPath();
     let w = bounds.size.width.max(1.0);
     let h = bounds.size.height.max(1.0);
@@ -250,8 +270,22 @@ fn folder_tab_path(bounds: NSRect, radius: f64, view_flipped: bool) -> Retained<
         );
         path.lineToPoint(NSPoint::new(x + w, y));
     }
-    path.closePath();
+    if close {
+        path.closePath();
+    }
     path
+}
+
+fn folder_tab_path(bounds: NSRect, radius: f64, view_flipped: bool) -> Retained<NSBezierPath> {
+    folder_tab_path_inner(bounds, radius, view_flipped, true)
+}
+
+fn folder_tab_stroke_path(
+    bounds: NSRect,
+    radius: f64,
+    view_flipped: bool,
+) -> Retained<NSBezierPath> {
+    folder_tab_path_inner(bounds, radius, view_flipped, false)
 }
 
 /// Selected route / session / preview document tab, or a quiet inactive tab.
@@ -697,14 +731,19 @@ define_class!(
             unsafe {
                 NSRectFillUsingOperation(bounds, NSCompositingOperation::Clear);
             }
-            let path = folder_tab_path(bounds, 10.0, flipped);
-            fill.ns_color().setFill();
-            path.fill();
+            // Idle tabs are the label only. A filled shape reads as a shadow.
+            let show_fill = selected || self.ivars().hovering.get();
+            if show_fill {
+                let path = folder_tab_path(bounds, 10.0, flipped);
+                fill.ns_color().setFill();
+                path.fill();
+            }
             if selected {
+                let stroke_path = folder_tab_stroke_path(bounds, 10.0, flipped);
                 self.ivars().outline.get().ns_color().setStroke();
-                path.setLineWidth(1.0);
-                path.stroke();
-                // Cover the bottom stroke so the tab opens into the surface below.
+                stroke_path.setLineWidth(1.0);
+                stroke_path.stroke();
+                // Cover the bottom hairline so the active tab opens into the surface below.
                 fill.ns_color().setFill();
                 let cover = 2.0;
                 let y = bounds.origin.y

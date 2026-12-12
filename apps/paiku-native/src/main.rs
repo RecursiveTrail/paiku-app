@@ -7,6 +7,8 @@ mod app;
 #[cfg(all(target_os = "macos", ghostty_vt))]
 mod ghostty_vt;
 #[cfg(target_os = "macos")]
+mod link_token;
+#[cfg(target_os = "macos")]
 mod pty_term;
 #[cfg(target_os = "macos")]
 mod term_view;

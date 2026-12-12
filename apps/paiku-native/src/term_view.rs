@@ -121,6 +121,10 @@ pub trait VtTerminalApi {
             ..Default::default()
         }
     }
+    /// OSC 8 URI on the visible cell, when libghostty-vt recorded one.
+    fn hyperlink_at(&self, _row: u16, _col: u16) -> Option<String> {
+        None
+    }
 }
 
 /// If the viewport is unpinned into empty history / blank cells, re-pin to live bottom.
@@ -462,6 +466,99 @@ impl NativeVt {
     }
 }
 
+/// OSC 8 URI at a viewport cell. Empty when the cell has no hyperlink.
+#[cfg(ghostty_vt)]
+fn read_cell_hyperlink(raw: *mut std::ffi::c_void, col: u16, row: u16) -> Option<String> {
+    if raw.is_null() {
+        return None;
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct GhosttyPointCoordinate {
+        x: u16,
+        y: u32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union GhosttyPointValue {
+        coordinate: GhosttyPointCoordinate,
+        _padding: [u64; 2],
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct GhosttyPoint {
+        tag: i32,
+        value: GhosttyPointValue,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct GhosttyGridRef {
+        node: *mut std::ffi::c_void,
+        x: u16,
+        y: u16,
+    }
+    const POINT_TAG_VIEWPORT: i32 = 1;
+    const GHOSTTY_SUCCESS: i32 = 0;
+    const GHOSTTY_OUT_OF_SPACE: i32 = -3;
+    extern "C" {
+        fn ghostty_terminal_grid_ref(
+            terminal: *mut std::ffi::c_void,
+            point: GhosttyPoint,
+            out_ref: *mut GhosttyGridRef,
+        ) -> i32;
+        fn ghostty_grid_ref_hyperlink_uri(
+            r#ref: *const GhosttyGridRef,
+            buf: *mut u8,
+            buf_len: usize,
+            out_written: *mut usize,
+        ) -> i32;
+    }
+    let point = GhosttyPoint {
+        tag: POINT_TAG_VIEWPORT,
+        value: GhosttyPointValue {
+            coordinate: GhosttyPointCoordinate {
+                x: col,
+                y: u32::from(row),
+            },
+        },
+    };
+    let mut grid_ref = GhosttyGridRef {
+        node: std::ptr::null_mut(),
+        x: 0,
+        y: 0,
+    };
+    let rc = unsafe { ghostty_terminal_grid_ref(raw, point, &mut grid_ref) };
+    if rc != GHOSTTY_SUCCESS || grid_ref.node.is_null() {
+        return None;
+    }
+    let mut needed: usize = 0;
+    let rc = unsafe {
+        ghostty_grid_ref_hyperlink_uri(&grid_ref, std::ptr::null_mut(), 0, &mut needed)
+    };
+    if needed == 0 || rc == GHOSTTY_SUCCESS {
+        return None;
+    }
+    if rc != GHOSTTY_OUT_OF_SPACE {
+        return None;
+    }
+    let mut buf = vec![0u8; needed];
+    let mut written: usize = 0;
+    let rc = unsafe {
+        ghostty_grid_ref_hyperlink_uri(&grid_ref, buf.as_mut_ptr(), buf.len(), &mut written)
+    };
+    if rc != GHOSTTY_SUCCESS || written == 0 {
+        return None;
+    }
+    buf.truncate(written);
+    let text = String::from_utf8(buf).ok()?;
+    let text = text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
 #[cfg(ghostty_vt)]
 fn empty_cells(cols: u16, rows: u16) -> Vec<VtPaintCell> {
     vec![
@@ -538,6 +635,13 @@ impl VtTerminalApi for NativeVt {
             alt_screen: self.alt_screen(),
             app_cursor: self.inner.dec_mode(1),
         }
+    }
+
+    fn hyperlink_at(&self, row: u16, col: u16) -> Option<String> {
+        if row >= self.rows || col >= self.cols {
+            return None;
+        }
+        read_cell_hyperlink(self.inner.as_raw(), col, row)
     }
 
     fn alt_screen(&self) -> bool {
@@ -774,6 +878,24 @@ fn line_cells(snap: &VtScreenSnapshot, row: u16) -> Vec<LineCell> {
             continuation: c.wide_continuation,
         })
         .collect()
+}
+
+/// One character per cell so `col` indexes the same string `token_at` scans.
+fn viewport_row_text(snap: &VtScreenSnapshot, row: u16) -> String {
+    if row >= snap.rows {
+        return String::new();
+    }
+    let cols = snap.cols as usize;
+    let start = row as usize * cols;
+    let mut out = String::new();
+    for cell in snap.cells.iter().skip(start).take(cols) {
+        if cell.wide_continuation || cell.contents.is_empty() {
+            out.push(' ');
+            continue;
+        }
+        out.push(cell.contents.chars().next().unwrap_or(' '));
+    }
+    out
 }
 
 /// Selected text in reading order; trailing blanks trimmed per row.
@@ -1251,9 +1373,37 @@ impl TermView {
     }
 
     /// Plain click (no drag): on the live input line, walk the shell caret there.
+    /// Command-click (no drag) opens a link and is not written to the PTY.
     fn on_mouse_up(&self, event: &NSEvent) {
         let origin = self.ivars().drag_origin.take();
         let dragged = self.ivars().drag_moved.replace(false);
+        let command = event
+            .modifierFlags()
+            .contains(NSEventModifierFlags::Command);
+        let click_count = event.clickCount();
+        if crate::link_token::command_click_is_link(command, dragged, click_count) {
+            if let Some(origin) = origin {
+                let pos = self.grid_pos(event);
+                if pos == origin {
+                    self.open_command_click(pos);
+                }
+            }
+            return;
+        }
+        if let Some(origin) = origin {
+            let pos = self.grid_pos(event);
+            if pos == origin
+                && crate::link_token::plain_click_opens_url(
+                    command,
+                    dragged,
+                    click_count,
+                    self.mouse_tracking_active(),
+                )
+                && self.open_plain_url(pos)
+            {
+                return;
+            }
+        }
         if dragged || origin.is_none() || event.clickCount() > 1 {
             return;
         }
@@ -1276,6 +1426,52 @@ impl TermView {
         if !bytes.is_empty() {
             let _ = self.ivars().hub.write(&id, &bytes);
         }
+    }
+
+    fn mouse_tracking_active(&self) -> bool {
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return false;
+        };
+        let Ok(grids) = self.ivars().grids.try_borrow() else {
+            return false;
+        };
+        grids
+            .get(&id)
+            .is_some_and(|vt| vt.wheel_modes().mouse_tracking)
+    }
+
+    /// OSC 8 URI on the cell, otherwise the plain-text token under the click.
+    fn cell_token(&self, pos: GridPos) -> Option<String> {
+        let id = self.ivars().active.borrow().clone()?;
+        let grids = self.ivars().grids.try_borrow().ok()?;
+        let vt = grids.get(&id)?;
+        if let Some(uri) = vt
+            .hyperlink_at(pos.row, pos.col)
+            .filter(|uri| !uri.trim().is_empty())
+        {
+            return Some(uri);
+        }
+        let row = viewport_row_text(&vt.snapshot(), pos.row);
+        crate::link_token::token_at(&row, usize::from(pos.col))
+    }
+
+    /// Command-click: open a workspace file or an http(s) URL.
+    fn open_command_click(&self, pos: GridPos) {
+        if let Some(token) = self.cell_token(pos) {
+            dispatch_link_token(token);
+        }
+    }
+
+    /// Plain click: open an http(s) URL and leave other clicks to the shell.
+    fn open_plain_url(&self, pos: GridPos) -> bool {
+        let Some(token) = self.cell_token(pos) else {
+            return false;
+        };
+        if !crate::link_token::is_http_url(&token) {
+            return false;
+        }
+        dispatch_link_token(token);
+        true
     }
 
     /// Resolve the current selection against the live grid (None ⇒ no selection).
@@ -1839,6 +2035,35 @@ impl TermView {
         self.apply_scroll_bottom();
         let _ = self.ivars().hub.inject_text(&id, &payload);
     }
+}
+
+#[derive(Clone, Copy)]
+struct LinkHook {
+    ctx: usize,
+    open: fn(usize, String),
+}
+
+static LINK_HOOK: Mutex<Option<LinkHook>> = Mutex::new(None);
+
+/// Terminal installs this after the controller is stored, so command-click can open a preview.
+pub(crate) fn set_link_hook(ctx: usize, open: fn(usize, String)) {
+    *LINK_HOOK.lock() = Some(LinkHook { ctx, open });
+}
+
+pub(crate) fn clear_link_hook(ctx: usize) {
+    let mut slot = LINK_HOOK.lock();
+    if slot.as_ref().is_some_and(|hook| hook.ctx == ctx) {
+        *slot = None;
+    }
+}
+
+fn dispatch_link_token(token: String) {
+    let Some(hook) = *LINK_HOOK.lock() else {
+        return;
+    };
+    DispatchQueue::main().exec_async(move || {
+        (hook.open)(hook.ctx, token);
+    });
 }
 
 pub struct TermViewHost {

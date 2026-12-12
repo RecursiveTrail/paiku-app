@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import windowShot from "../assets/paiku-window.png";
+import windowShot from "../assets/paiku-window.jpg";
 
 const INSTALL_LATEST =
   "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash";
@@ -254,7 +254,7 @@ export function LandingPage({
         <div className="landingFrame">
           <a className="landingBrand" href="#top">
             <span className="landingMark">
-              <Icon name="dock_to_left" />
+              <img src="/favicon.png" alt="" />
             </span>
             Paiku
           </a>

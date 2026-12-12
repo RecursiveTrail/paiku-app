@@ -1445,8 +1445,13 @@ input:focus, textarea:focus, select:focus {
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background: var(--ld-primary-strong);
-  color: #fff;
+  overflow: hidden;
+}
+
+.landingMark img {
+  display: block;
+  width: 32px;
+  height: 32px;
 }
 
 .landingNav {

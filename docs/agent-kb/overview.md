@@ -64,6 +64,8 @@ Bundled software-dev team skills (shipped **0.4.20**): `p-ceo` / `p-grill` / `p-
 
 Agent scroll, one-dialog updater, Claude session picker, and subagent badge (shipped **0.4.22**): wheel scrolls full-screen agents; Check for Updates shows one dialog; ⌘⇧O opens the Claude session picker; tab pills show `⚙ N` while subagents run — [`docs/agent-kb/paiku-claude-sessions.md`](paiku-claude-sessions.md).
 
+Terminal links and tab rules (shipped **0.4.27**): ⌘-click a file path in the terminal to open it in the editor, and click an `http://` or `https://` address to open the browser. Only the selected tab has an edge. File-tree names are centered. Open in Browser uses the default web browser.
+
 Session strip (shipped **0.4.26**): the new-tab plus is centered in the folder-tab box, with no circular background. A hairline separates that strip from the file tree, editor, and terminal.
 
 Terminal workspace chrome (shipped **0.4.25**): folder tabs are rounded on the top only. Session tabs use the workbench color. File-name tabs use the editor theme. The terminal theme paints only the grid. Explorer, editor, and terminal are one box with hairline separators. Extra tabs scroll with no scrollbar.

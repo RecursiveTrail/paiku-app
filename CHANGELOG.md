@@ -4,6 +4,23 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.27] - 2026-12-12
+
+### Added
+
+- ⌘-click a path in the terminal when it is a real file inside the open Terminal folder. Paiku opens that file in the editor.
+- ⌘-click an `http://` or `https://` address to open it in the default browser. A plain click does the same when the program in the terminal is not capturing the mouse.
+- A link in a Markdown preview opens in the default browser.
+
+### Fixed
+
+- Only the selected tab draws a left, top, and right edge. Other tabs are labels. The strip has one hairline, and the selected tab covers it.
+- File names in the folder tree sit in the vertical center of the row.
+- **Open in Browser** uses the default web browser. A Markdown file no longer opens in Xcode.
+- The landing page shows the current Paiku window, and the header mark is the Paiku icon.
+
+Pack format: **unchanged**.
+
 ## [0.4.26] - 2026-12-12
 
 ### Fixed
