@@ -497,6 +497,14 @@ define_class!(
                 }
             }
         }
+        #[unsafe(method(termReload:))]
+        fn term_reload(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    term.reload_tree();
+                }
+            }
+        }
         #[unsafe(method(shelvesCollapse:))]
         fn shelves_collapse(&self, _sender: Option<&AnyObject>) {
             if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {

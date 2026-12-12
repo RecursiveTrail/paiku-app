@@ -4,6 +4,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.28] - 2026-12-13
+
+### Added
+
+- **Reload folder** sits in the explorer header, immediately left of Collapse. It re-reads the open folder so a new file shows up. Expanded folders fold back to the top. The button hides when the explorer is collapsed. The glyph is the Material Symbols refresh icon.
+
+Pack format: **unchanged**.
+
 ## [0.4.27] - 2026-12-12
 
 ### Added

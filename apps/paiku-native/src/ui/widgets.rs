@@ -509,9 +509,18 @@ pub fn apply_explorer_collapse_icon(btn: &NSButton, collapsed: bool) {
     } else {
         (dock_template_image(true), "Collapse explorer")
     };
+    style_explorer_icon(btn, &img, tip);
+}
+
+/// Material Symbols Outlined `refresh` (fonts.google.com/icons).
+pub fn apply_explorer_reload_icon(btn: &NSButton) {
+    style_explorer_icon(btn, &refresh_template_image(), "Reload folder");
+}
+
+fn style_explorer_icon(btn: &NSButton, img: &NSImage, tip: &str) {
     unsafe {
         btn.setTitle(&NSString::from_str(""));
-        btn.setImage(Some(&img));
+        btn.setImage(Some(img));
         // NSImageScaleNone = 2. Keep the 18pt glyph; do not stretch it into the button.
         let _: () = msg_send![btn, setImageScaling: 2u64];
         btn.setBordered(false);
@@ -565,6 +574,169 @@ fn dock_template_image(to_left: bool) -> Retained<NSImage> {
         let _: () = msg_send![&*img, setTemplate: true];
     }
     img
+}
+
+/// Official Material Symbols Outlined `refresh` path, filled as an 18×18 template.
+fn refresh_template_image() -> Retained<NSImage> {
+    const D: &str = "M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z";
+    let size = NSSize::new(18.0, 18.0);
+    let img = unsafe {
+        let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let init: *mut AnyObject = msg_send![alloc, initWithSize: size];
+        Retained::<NSImage>::from_raw(init as *mut NSImage).expect("NSImage initWithSize")
+    };
+    let path = material_symbol_path(D, 18.0 / 960.0);
+    unsafe {
+        let _: () = msg_send![&*img, lockFocus];
+        NSRectFillUsingOperation(
+            NSRect::new(NSPoint::new(0.0, 0.0), size),
+            NSCompositingOperation::Clear,
+        );
+        NSColor::blackColor().setFill();
+        path.fill();
+        let _: () = msg_send![&*img, unlockFocus];
+        let _: () = msg_send![&*img, setTemplate: true];
+    }
+    img
+}
+
+/// Draw a Material Symbols path. The icon viewBox is `0 -960 960 960`.
+fn material_symbol_path(d: &str, scale: f64) -> Retained<NSBezierPath> {
+    let path = NSBezierPath::bezierPath();
+    let map = |x: f64, y: f64| NSPoint::new(x * scale, (y + 960.0) * scale);
+    let bytes = d.as_bytes();
+    let mut i = 0usize;
+    let mut cmd = ' ';
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut qx = 0.0;
+    let mut qy = 0.0;
+    let mut quad = false;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i].is_ascii_alphabetic() {
+            cmd = bytes[i] as char;
+            i += 1;
+        }
+        let rel = cmd.is_ascii_lowercase();
+        match cmd {
+            'M' | 'm' => {
+                let (ni, x) = take_svg_num(d, i).expect("move x");
+                let (ni, y) = take_svg_num(d, ni).expect("move y");
+                i = ni;
+                let (x, y) = if rel { (cx + x, cy + y) } else { (x, y) };
+                path.moveToPoint(map(x, y));
+                cx = x;
+                cy = y;
+                sx = x;
+                sy = y;
+                quad = false;
+                cmd = if rel { 'l' } else { 'L' };
+            }
+            'L' | 'l' => {
+                let (ni, x) = take_svg_num(d, i).expect("line x");
+                let (ni, y) = take_svg_num(d, ni).expect("line y");
+                i = ni;
+                let (x, y) = if rel { (cx + x, cy + y) } else { (x, y) };
+                path.lineToPoint(map(x, y));
+                cx = x;
+                cy = y;
+                quad = false;
+            }
+            'H' | 'h' => {
+                let (ni, x) = take_svg_num(d, i).expect("h");
+                i = ni;
+                let x = if rel { cx + x } else { x };
+                path.lineToPoint(map(x, cy));
+                cx = x;
+                quad = false;
+            }
+            'V' | 'v' => {
+                let (ni, y) = take_svg_num(d, i).expect("v");
+                i = ni;
+                let y = if rel { cy + y } else { y };
+                path.lineToPoint(map(cx, y));
+                cy = y;
+                quad = false;
+            }
+            'Q' | 'q' | 'T' | 't' => {
+                let (ctrl_x, ctrl_y, ni) = if cmd == 'T' || cmd == 't' {
+                    let (ni, x) = take_svg_num(d, i).expect("t x");
+                    let (ni, y) = take_svg_num(d, ni).expect("t y");
+                    let (rx, ry) = if quad {
+                        (2.0 * cx - qx, 2.0 * cy - qy)
+                    } else {
+                        (cx, cy)
+                    };
+                    (rx, ry, (x, y, ni))
+                } else {
+                    let (ni, x1) = take_svg_num(d, i).expect("q x1");
+                    let (ni, y1) = take_svg_num(d, ni).expect("q y1");
+                    let (ni, x) = take_svg_num(d, ni).expect("q x");
+                    let (ni, y) = take_svg_num(d, ni).expect("q y");
+                    let (x1, y1) = if rel { (cx + x1, cy + y1) } else { (x1, y1) };
+                    (x1, y1, (x, y, ni))
+                };
+                let (x, y, ni) = ni;
+                i = ni;
+                let (x, y) = if rel { (cx + x, cy + y) } else { (x, y) };
+                let c1x = cx + (ctrl_x - cx) * (2.0 / 3.0);
+                let c1y = cy + (ctrl_y - cy) * (2.0 / 3.0);
+                let c2x = x + (ctrl_x - x) * (2.0 / 3.0);
+                let c2y = y + (ctrl_y - y) * (2.0 / 3.0);
+                path.curveToPoint_controlPoint1_controlPoint2(map(x, y), map(c1x, c1y), map(c2x, c2y));
+                qx = ctrl_x;
+                qy = ctrl_y;
+                cx = x;
+                cy = y;
+                quad = true;
+            }
+            'Z' | 'z' => {
+                path.closePath();
+                cx = sx;
+                cy = sy;
+                quad = false;
+            }
+            _ => break,
+        }
+    }
+    path
+}
+
+fn take_svg_num(d: &str, mut i: usize) -> Option<(usize, f64)> {
+    let b = d.as_bytes();
+    while i < b.len() && (b[i] == b' ' || b[i] == b',') {
+        i += 1;
+    }
+    let start = i;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let mut digits = 0;
+    let mut dot = false;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            digits += 1;
+            i += 1;
+        } else if b[i] == b'.' && !dot {
+            dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let n = d[start..i].parse().ok()?;
+    Some((i, n))
 }
 
 /// Primary action control — clearer bezel for Copy / Save / Create.

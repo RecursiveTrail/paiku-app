@@ -15,7 +15,7 @@ use crate::ui::theme::{effective_terminal_colors, ThemePreset};
 use crate::ui::tokens;
 use crate::ui::tab_layout::{self, TabCloseCmd};
 use crate::ui::widgets::{
-    apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, chrome_button,
+    apply_editor_colors, apply_explorer_collapse_icon, apply_explorer_reload_icon, apply_label_ink, chrome_button,
     add_tab_button, configure_scroll_no_hscroll, configure_wrapping_text_view, doc_tab_button,
     hairline, hstrip, hstrip_document, icon_button, paint_clear, paint_cream, paint_pill,
     paint_rgb,
@@ -65,6 +65,7 @@ pub struct TerminalController {
     status: Retained<NSTextField>,
     btn_prefs: Retained<NSButton>,
     btn_tree: Retained<NSButton>,
+    btn_reload: Retained<NSButton>,
     btn_open: Retained<NSButton>,
     btn_clear: Retained<NSButton>,
     btn_add_tab: Retained<NSButton>,
@@ -268,6 +269,13 @@ impl TerminalController {
             "Collapse explorer",
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)),
         );
+        let btn_reload = icon_button(
+            mtm,
+            "arrow.clockwise",
+            "Reload folder",
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)),
+        );
+        apply_explorer_reload_icon(&btn_reload);
         let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 28.0)));
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
         let btn_add_tab = add_tab_button(
@@ -330,6 +338,7 @@ impl TerminalController {
             root.addSubview(&workspace_label);
             root.addSubview(&tree_header_rule);
             // Collapse/Expand must live on root (not the hidden toolbar) so it stays visible.
+            root.addSubview(&btn_reload);
             root.addSubview(&btn_tree);
             root.addSubview(file_tree.view());
             root.addSubview(&btn_open_file);
@@ -371,6 +380,7 @@ impl TerminalController {
             status,
             btn_prefs,
             btn_tree,
+            btn_reload,
             btn_open,
             btn_clear,
             btn_add_tab,
@@ -475,6 +485,7 @@ impl TerminalController {
         self.tab_target = Some(target as *const AnyObject);
         // Prefs / Open… / Clear removed from chrome — menus still expose Preferences + Open folder.
         wire_button(&self.btn_tree, target, sel!(termCollapse:));
+        wire_button(&self.btn_reload, target, sel!(termReload:));
         wire_button(&self.btn_add_tab, target, sel!(termAddTab:));
         wire_button(&self.btn_open_file, target, sel!(termOpenFile:));
         wire_button(&self.btn_copy_path, target, sel!(termCopyPath:));
@@ -710,12 +721,24 @@ impl TerminalController {
             let tree_list_h = (body_h - tree_header_h).max(0.0);
             let header_y = body_y + tree_list_h;
             let label_h = (tokens::font_ui() + 4.0).min(tree_header_h);
+            let btn_w = 28.0;
+            let collapse_x = if self.explorer_collapsed {
+                8.0
+            } else {
+                (tw - 32.0).max(4.0)
+            };
+            let reload_x = (collapse_x - 2.0 - btn_w).max(4.0);
+            let label_w = if self.explorer_collapsed {
+                (tw - 52.0).max(0.0)
+            } else {
+                (reload_x - 8.0 - 14.0).max(0.0)
+            };
             self.workspace_label.setFrame(NSRect::new(
                 NSPoint::new(
                     14.0,
                     tab_layout::centered_in_row(header_y, tree_header_h, label_h),
                 ),
-                NSSize::new((tw - 52.0).max(0.0), label_h),
+                NSSize::new(label_w, label_h),
             ));
             self.workspace_label.setHidden(self.explorer_collapsed);
             self.tree_header_rule.setFrame(NSRect::new(
@@ -724,17 +747,17 @@ impl TerminalController {
             ));
             self.tree_header_rule.setHidden(false);
             apply_explorer_collapse_icon(&self.btn_tree, self.explorer_collapsed);
+            apply_explorer_reload_icon(&self.btn_reload);
             let btn_h = 24.0;
+            let btn_y = tab_layout::centered_in_row(header_y, tree_header_h, btn_h);
+            self.btn_reload.setFrame(NSRect::new(
+                NSPoint::new(reload_x, btn_y),
+                NSSize::new(btn_w, btn_h),
+            ));
+            self.btn_reload.setHidden(self.explorer_collapsed);
             self.btn_tree.setFrame(NSRect::new(
-                NSPoint::new(
-                    if self.explorer_collapsed {
-                        8.0
-                    } else {
-                        (tw - 32.0).max(4.0)
-                    },
-                    tab_layout::centered_in_row(header_y, tree_header_h, btn_h),
-                ),
-                NSSize::new(28.0, btn_h),
+                NSPoint::new(collapse_x, btn_y),
+                NSSize::new(btn_w, btn_h),
             ));
             self.btn_tree.setHidden(false);
             self.file_tree.scroll.setFrame(NSRect::new(
