@@ -4,6 +4,10 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Changed
+
+- The landing page Interactive Desk uses the same window as the app: folder name, document tabs, a file tree, and a preview. Terminal opens the README and a few sample files beside a black prompt. Shelves and Skills open their notes. MCP shows the Connect cards with copy buttons. The desk stays the same height as the app screenshot.
+
 ## [0.4.29] - 2026-12-13
 
 ### Added

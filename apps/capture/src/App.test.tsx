@@ -88,7 +88,9 @@ describe("landing page", () => {
     act(() => root.render(<App />));
     expect(document.title).toBe("Paiku");
     expect(container.querySelector("h1")?.textContent).toContain("light native desk");
-    expect(container.querySelector("img")?.getAttribute("alt")).toContain("Paiku window");
+    expect(container.querySelector('img[alt*="Paiku window"]')?.getAttribute("alt")).toContain(
+      "Paiku window",
+    );
     expect(container.textContent).toContain("light native desk");
     expect(container.textContent).toContain("Light on purpose");
     const copy = container.querySelector<HTMLButtonElement>(
