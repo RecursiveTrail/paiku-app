@@ -2,7 +2,7 @@
 //! No network, no HTML execution. Callers paint the tree.
 
 use crate::preview_highlight::{MAX_HIGHLIGHT_BYTES, MAX_HIGHLIGHT_LINES};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::path::{Path, PathBuf};
 
 /// Glyphs the preview shows instead of raw Markdown markers.
@@ -27,8 +27,14 @@ pub enum MdInline {
     Strong(Vec<MdInline>),
     Strike(Vec<MdInline>),
     Code(String),
-    Link { url: String, children: Vec<MdInline> },
-    Image { alt: String, source: ImageSource },
+    Link {
+        url: String,
+        children: Vec<MdInline>,
+    },
+    Image {
+        alt: String,
+        source: ImageSource,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +46,21 @@ pub struct MdItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MdBlock {
-    Heading { level: u8, inlines: Vec<MdInline> },
+    Heading {
+        level: u8,
+        inlines: Vec<MdInline>,
+    },
     Paragraph(Vec<MdInline>),
-    Code(String),
+    /// Fenced or indented code. `language` is the fence info token (`rust`), or `None`.
+    Code {
+        language: Option<String>,
+        text: String,
+    },
     Quote(Vec<MdBlock>),
-    List { ordered: bool, items: Vec<MdItem> },
+    List {
+        ordered: bool,
+        items: Vec<MdItem>,
+    },
     Table {
         header: Vec<Vec<MdInline>>,
         rows: Vec<Vec<Vec<MdInline>>>,
@@ -155,7 +171,7 @@ fn push_block_text(out: &mut String, block: &MdBlock, depth: usize) {
             push_inlines(out, inlines);
             out.push('\n');
         }
-        MdBlock::Code(text) => {
+        MdBlock::Code { text, .. } => {
             out.push_str(text);
             if !text.ends_with('\n') {
                 out.push('\n');
@@ -214,7 +230,9 @@ fn push_inlines(out: &mut String, inlines: &[MdInline]) {
             MdInline::Emphasis(inner)
             | MdInline::Strong(inner)
             | MdInline::Strike(inner)
-            | MdInline::Link { children: inner, .. } => push_inlines(out, inner),
+            | MdInline::Link {
+                children: inner, ..
+            } => push_inlines(out, inner),
             MdInline::Image { alt, .. } => out.push_str(alt),
         }
     }
@@ -244,6 +262,18 @@ fn split_frontmatter(content: &str) -> (Option<String>, Option<String>, &str) {
         }
     }
     (None, None, content)
+}
+
+/// First fence info token, lowercased. Empty fences and indented blocks are `None`.
+fn fence_language(info: &str) -> Option<String> {
+    let token = info.split_whitespace().next()?.trim();
+    let token = token.trim_start_matches('.');
+    let token = token.trim_matches(|c: char| matches!(c, '{' | '}'));
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_ascii_lowercase())
+    }
 }
 
 fn yaml_value(line: &str, key: &str) -> Option<String> {
@@ -289,8 +319,14 @@ fn cap_body(body: &str) -> (&str, bool) {
 
 enum Frame {
     Blocks(Vec<MdBlock>),
-    List { ordered: bool, items: Vec<MdItem> },
-    Item { checked: Option<bool>, blocks: Vec<MdBlock> },
+    List {
+        ordered: bool,
+        items: Vec<MdItem>,
+    },
+    Item {
+        checked: Option<bool>,
+        blocks: Vec<MdBlock>,
+    },
     Inlines(Vec<MdInline>),
     Table {
         header: Vec<Vec<MdInline>>,
@@ -312,7 +348,7 @@ enum InlineWrap {
 fn parse_events(parser: Parser<'_>) -> Vec<MdBlock> {
     let mut stack: Vec<Frame> = vec![Frame::Blocks(Vec::new())];
     let mut wraps: Vec<InlineWrap> = Vec::new();
-    let mut code: Option<String> = None;
+    let mut code: Option<(Option<String>, String)> = None;
     let mut image: Option<(String, String)> = None;
 
     for event in parser {
@@ -330,12 +366,17 @@ fn parse_events(parser: Parser<'_>) -> Vec<MdBlock> {
             }
             continue;
         }
-        if let Some(buf) = code.as_mut() {
+        if code.is_some() {
             match event {
-                Event::Text(text) => buf.push_str(&text),
+                Event::Text(text) => {
+                    if let Some((_, buf)) = code.as_mut() {
+                        buf.push_str(&text);
+                    }
+                }
                 Event::End(TagEnd::CodeBlock) => {
-                    let text = code.take().unwrap_or_default();
-                    push_block(&mut stack, MdBlock::Code(text));
+                    if let Some((language, text)) = code.take() {
+                        push_block(&mut stack, MdBlock::Code { language, text });
+                    }
                 }
                 _ => {}
             }
@@ -348,7 +389,13 @@ fn parse_events(parser: Parser<'_>) -> Vec<MdBlock> {
             }
             Event::Start(Tag::Paragraph) => stack.push(Frame::Inlines(Vec::new())),
             Event::Start(Tag::BlockQuote(_)) => stack.push(Frame::Blocks(Vec::new())),
-            Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(info) => fence_language(&info),
+                    CodeBlockKind::Indented => None,
+                };
+                code = Some((language, String::new()));
+            }
             Event::Start(Tag::List(start)) => stack.push(Frame::List {
                 ordered: start.is_some(),
                 items: Vec::new(),
@@ -473,11 +520,19 @@ fn parse_events(parser: Parser<'_>) -> Vec<MdBlock> {
             Event::HardBreak => push_inline(&mut stack, &mut wraps, MdInline::Text("\n".into())),
             Event::Rule => push_block(&mut stack, MdBlock::Rule),
             Event::TaskListMarker(checked) => {
-                if let Some(Frame::Item { checked: slot, .. }) = stack.last_mut() {
-                    *slot = Some(checked);
+                // Loose lists emit the marker inside the item paragraph, so the
+                // item frame is not always the top of the stack.
+                for frame in stack.iter_mut().rev() {
+                    if let Frame::Item { checked: slot, .. } = frame {
+                        *slot = Some(checked);
+                        break;
+                    }
                 }
             }
-            Event::Start(_) | Event::FootnoteReference(_) | Event::InlineMath(_) | Event::DisplayMath(_) => {}
+            Event::Start(_)
+            | Event::FootnoteReference(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_) => {}
         }
     }
 
@@ -558,17 +613,22 @@ fn push_block(stack: &mut Vec<Frame>, block: MdBlock) {
 }
 
 fn push_inline(stack: &mut Vec<Frame>, _wraps: &mut [InlineWrap], inline: MdInline) {
-    let accepts = matches!(
-        stack.last(),
-        Some(Frame::Inlines(_) | Frame::Cell(_))
-    );
+    let accepts = matches!(stack.last(), Some(Frame::Inlines(_) | Frame::Cell(_)));
     if accepts {
         if let Some(Frame::Inlines(inlines) | Frame::Cell(inlines)) = stack.last_mut() {
             inlines.push(inline);
         }
-    } else {
-        push_block(stack, MdBlock::Paragraph(vec![inline]));
+        return;
     }
+    // Tight list items omit the paragraph wrapper. Keep those inlines in one
+    // paragraph. A new paragraph starts only after a non-paragraph block.
+    if let Some(Frame::Item { blocks, .. } | Frame::Blocks(blocks)) = stack.last_mut() {
+        if let Some(MdBlock::Paragraph(inlines)) = blocks.last_mut() {
+            inlines.push(inline);
+            return;
+        }
+    }
+    push_block(stack, MdBlock::Paragraph(vec![inline]));
 }
 
 #[cfg(test)]
@@ -609,18 +669,33 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
     #[test]
     fn fixture_renders_gfm_structure_without_raw_markers() {
         let doc = parse_markdown(FIXTURE);
-        assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Heading { level: 1, .. })));
-        assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Heading { level: 2, .. })));
-        assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Heading { level: 3, .. })));
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, MdBlock::Heading { level: 1, .. })));
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, MdBlock::Heading { level: 2, .. })));
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, MdBlock::Heading { level: 3, .. })));
         assert!(doc.blocks.iter().any(|b| matches!(
             b,
             MdBlock::Paragraph(inlines)
                 if has_strong(inlines) && has_em(inlines) && has_strike(inlines) && has_code(inlines)
         )));
-        assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Code(text) if text.contains("answer"))));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            MdBlock::Code { language: None, text } if text.contains("answer")
+        )));
         assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Quote(_))));
         assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::List { ordered: false, items } if items.iter().any(|i| i.checked.is_none()))));
-        assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::List { ordered: true, .. })));
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, MdBlock::List { ordered: true, .. })));
         assert!(doc.blocks.iter().any(|b| matches!(
             b,
             MdBlock::List { items, .. } if items.iter().any(|i| i.checked == Some(false))
@@ -631,8 +706,12 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
             MdBlock::Table { header, rows } if header.len() == 2 && rows.len() == 1
         )));
         assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Rule)));
-        assert!(link_urls(&doc).iter().any(|u| u == "https://example.com/paiku"));
-        assert!(link_urls(&doc).iter().any(|u| u == "https://example.com/auto"));
+        assert!(link_urls(&doc)
+            .iter()
+            .any(|u| u == "https://example.com/paiku"));
+        assert!(link_urls(&doc)
+            .iter()
+            .any(|u| u == "https://example.com/auto"));
 
         let visible = visible_text(&doc);
         assert!(visible.contains("Title"));
@@ -664,7 +743,10 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
         assert!(resolve_local_image(&md, "missing.png").is_none());
         assert!(resolve_local_image(&md, "https://example.com/a.png").is_none());
         assert!(resolve_local_image(&md, "note.md").is_none());
-        assert_eq!(openable_http_url("https://example.com/paiku"), Some("https://example.com/paiku"));
+        assert_eq!(
+            openable_http_url("https://example.com/paiku"),
+            Some("https://example.com/paiku")
+        );
         assert!(openable_http_url("javascript:alert(1)").is_none());
         assert!(openable_http_url("file:///etc/passwd").is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -674,8 +756,12 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
     fn images_stay_local_and_remote_is_not_a_fetch() {
         let doc = parse_markdown("![shot](photos/shot.png)\n\n![web](https://example.com/a.png)\n");
         let sources = image_sources(&doc);
-        assert!(sources.iter().any(|s| matches!(s, ImageSource::Local(p) if p == "photos/shot.png")));
-        assert!(sources.iter().any(|s| matches!(s, ImageSource::Remote(p) if p.starts_with("https://"))));
+        assert!(sources
+            .iter()
+            .any(|s| matches!(s, ImageSource::Local(p) if p == "photos/shot.png")));
+        assert!(sources
+            .iter()
+            .any(|s| matches!(s, ImageSource::Remote(p) if p.starts_with("https://"))));
         assert_eq!(visible_text(&doc).contains("web"), true);
         assert_eq!(visible_text(&doc).contains("shot"), true);
     }
@@ -686,7 +772,10 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
         let doc = parse_markdown(raw);
         assert_eq!(doc.title.as_deref(), Some("My note"));
         assert_eq!(doc.shelf.as_deref(), Some("goals"));
-        assert!(matches!(doc.blocks.first(), Some(MdBlock::Heading { level: 1, .. })));
+        assert!(matches!(
+            doc.blocks.first(),
+            Some(MdBlock::Heading { level: 1, .. })
+        ));
         let visible = visible_text(&doc);
         assert!(visible.contains("My note"));
         assert!(visible.contains("goals"));
@@ -705,6 +794,114 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
             .filter(|b| matches!(b, MdBlock::Heading { level: 1, .. }))
             .count();
         assert_eq!(headings, 1);
+    }
+
+    #[test]
+    fn blocks_keep_fence_language_and_table_cell_inlines() {
+        let raw = "\
+# Title
+
+## Section
+
+> outer quote
+>
+> > nested quote
+
+```rust
+fn main() {
+    let answer = 42;
+}
+```
+
+```
+plain fence
+```
+
+| Name | Note |
+| --- | --- |
+| alpha | **bold** `code` [docs](https://example.com/docs) |
+
+---
+";
+        let doc = parse_markdown(raw);
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, MdBlock::Heading { level: 1, .. })));
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, MdBlock::Heading { level: 2, .. })));
+        assert!(doc.blocks.iter().any(|b| matches!(b, MdBlock::Rule)));
+        assert!(
+            quote_is_nested(&doc.blocks),
+            "expected a quote inside a quote"
+        );
+
+        let rust = doc.blocks.iter().find_map(|b| match b {
+            MdBlock::Code { language, text } if text.contains("fn main") => {
+                Some((language.clone(), text.clone()))
+            }
+            _ => None,
+        });
+        let (language, text) = rust.expect("rust fence");
+        assert_eq!(language.as_deref(), Some("rust"));
+        assert!(text.contains("answer"));
+
+        let plain = doc.blocks.iter().any(
+            |b| matches!(b, MdBlock::Code { language: None, text } if text.contains("plain fence")),
+        );
+        assert!(
+            plain,
+            "fence with no language should keep the text and drop the tag"
+        );
+
+        let loose = parse_markdown("- bullet\n\n- [ ] open task\n");
+        assert!(
+            matches!(
+                loose.blocks.first(),
+                Some(MdBlock::List { items, .. })
+                    if items.iter().any(|item| item.checked == Some(false))
+            ),
+            "a loose task item must keep its checkbox: {loose:?}"
+        );
+
+        let table = doc.blocks.iter().find_map(|b| match b {
+            MdBlock::Table { rows, .. } => rows.first(),
+            _ => None,
+        });
+        let row = table.expect("table row");
+        let note = row.get(1).expect("note cell");
+        assert!(
+            has_strong(note) && has_code(note) && note_has_link(note, "https://example.com/docs"),
+            "cell inlines were flattened: {note:?}"
+        );
+
+        let visible = visible_text(&doc);
+        assert!(visible.contains("Title"));
+        assert!(visible.contains("fn main"));
+        assert!(visible.contains("bold"));
+        assert!(visible.contains("docs"));
+        assert!(!visible.contains("```"));
+        assert!(!visible.contains("| Name |"));
+        assert!(!visible.contains("##"));
+        assert!(!visible.contains("> outer"));
+    }
+
+    #[test]
+    fn skill_frontmatter_hides_name_and_description_when_body_has_h1() {
+        let raw =
+            "---\nname: p-dev\ndescription: \"Developer\"\n---\n\n# Title\n\nRendered body.\n";
+        let doc = parse_markdown(raw);
+        assert!(doc.title.is_none());
+        assert!(doc.shelf.is_none());
+        let visible = visible_text(&doc);
+        assert!(visible.contains("Title"));
+        assert!(visible.contains("Rendered body."));
+        assert!(!visible.contains("name:"));
+        assert!(!visible.contains("description"));
+        assert!(!visible.contains("p-dev"));
+        assert!(!visible.contains("---"));
     }
 
     #[test]
@@ -728,6 +925,29 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
         assert!(visible.contains("Hello"));
     }
 
+    #[test]
+    fn tight_list_keeps_bold_and_inline_code_in_one_paragraph() {
+        let doc = parse_markdown(
+            "1. **Read if present** (skip missing): `AGENTS.md`, `CLAUDE.md`.\n",
+        );
+        let MdBlock::List { items, .. } = &doc.blocks[0] else {
+            panic!("expected a list, got {:?}", doc.blocks);
+        };
+        assert_eq!(items[0].blocks.len(), 1, "{:?}", items[0].blocks);
+        let MdBlock::Paragraph(inlines) = &items[0].blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert!(has_strong(inlines));
+        assert!(has_code(inlines));
+        let mut text = String::new();
+        push_inlines(&mut text, inlines);
+        assert_eq!(
+            text,
+            "Read if present (skip missing): AGENTS.md, CLAUDE.md."
+        );
+        assert!(!text.contains('\n'));
+    }
+
     fn has_strong(inlines: &[MdInline]) -> bool {
         inlines.iter().any(|i| matches!(i, MdInline::Strong(_)))
     }
@@ -739,6 +959,27 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
     }
     fn has_code(inlines: &[MdInline]) -> bool {
         inlines.iter().any(|i| matches!(i, MdInline::Code(_)))
+    }
+
+    fn note_has_link(inlines: &[MdInline], url: &str) -> bool {
+        inlines.iter().any(|i| match i {
+            MdInline::Link { url: got, .. } => got == url,
+            MdInline::Strong(inner) | MdInline::Emphasis(inner) | MdInline::Strike(inner) => {
+                note_has_link(inner, url)
+            }
+            _ => false,
+        })
+    }
+
+    fn quote_is_nested(blocks: &[MdBlock]) -> bool {
+        for block in blocks {
+            if let MdBlock::Quote(inner) = block {
+                if inner.iter().any(|b| matches!(b, MdBlock::Quote(_))) || quote_is_nested(inner) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn link_urls(doc: &MdDoc) -> Vec<String> {
@@ -787,9 +1028,9 @@ See [Paiku](https://example.com/paiku) and <https://example.com/auto>.
                     urls.push(url.clone());
                     collect_inline_links(children, urls);
                 }
-                MdInline::Emphasis(inner)
-                | MdInline::Strong(inner)
-                | MdInline::Strike(inner) => collect_inline_links(inner, urls),
+                MdInline::Emphasis(inner) | MdInline::Strong(inner) | MdInline::Strike(inner) => {
+                    collect_inline_links(inner, urls)
+                }
                 _ => {}
             }
         }

@@ -266,7 +266,7 @@ pub fn index_workspace_files(root: &Path, max: usize) -> Vec<String> {
 }
 
 /// Case-insensitive substring match, falling back to simple fuzzy (chars in order).
-/// Empty query returns the first `limit` paths.
+/// A trimmed query shorter than 2 characters returns no paths.
 pub fn filter_quick_open_paths<'a>(
     paths: &'a [String],
     query: &str,
@@ -276,8 +276,8 @@ pub fn filter_quick_open_paths<'a>(
         return Vec::new();
     }
     let q = query.trim();
-    if q.is_empty() {
-        return paths.iter().take(limit).map(|s| s.as_str()).collect();
+    if q.chars().count() < 2 {
+        return Vec::new();
     }
     let q_lower = q.to_lowercase();
     let mut scored: Vec<(i32, &str)> = Vec::new();
@@ -461,7 +461,13 @@ mod tests {
             "apps/paiku-native/src/main.rs".into(),
         ];
         let empty = filter_quick_open_paths(&paths, "", 2);
-        assert_eq!(empty.len(), 2);
+        assert!(empty.is_empty(), "empty query lists nothing");
+        let one = filter_quick_open_paths(&paths, "a", QUICK_OPEN_SHOW_CAP);
+        assert!(one.is_empty(), "one character lists nothing, got {one:?}");
+        let padded = filter_quick_open_paths(&paths, " t ", QUICK_OPEN_SHOW_CAP);
+        assert!(padded.is_empty(), "trimmed one character lists nothing");
+        let two = filter_quick_open_paths(&paths, "ap", QUICK_OPEN_SHOW_CAP);
+        assert_eq!(two.first().copied(), Some("src/app.rs"));
 
         let sub = filter_quick_open_paths(&paths, "TERM", QUICK_OPEN_SHOW_CAP);
         assert_eq!(sub.first().copied(), Some("src/ui/terminal.rs"));

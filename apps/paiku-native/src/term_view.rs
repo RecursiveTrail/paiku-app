@@ -14,8 +14,8 @@ use objc2::{
 };
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSMenu, NSMenuItem,
-    NSResponder, NSStringDrawing, NSView,
+    NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSGraphicsContext,
+    NSMenu, NSMenuItem, NSResponder, NSStringDrawing, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
@@ -963,21 +963,24 @@ fn char_span(line: &[LineCell], from: u16, to: u16) -> usize {
         .count()
 }
 
-fn caret_moves(line: &[LineCell], from: u16, to: u16) -> Vec<u8> {
-    let (n, seq): (usize, &[u8]) = if to < from {
-        (char_span(line, to, from), b"\x1b[D")
+fn caret_moves(line: &[LineCell], from: u16, to: u16, app_cursor: bool) -> Vec<u8> {
+    let (n, byte) = if to < from {
+        (char_span(line, to, from), b'D')
     } else {
-        (char_span(line, from, to), b"\x1b[C")
+        (char_span(line, from, to), b'C')
     };
-    seq.repeat(n)
+    if n == 0 {
+        return Vec::new();
+    }
+    arrow(byte, false, false, false, app_cursor).repeat(n)
 }
 
 /// Bytes that move the shell caret to `target` on the cursor row (clamped to the
 /// end of the input run).
-fn caret_move_bytes(line: &[LineCell], cursor_col: u16, target: u16) -> Vec<u8> {
+fn caret_move_bytes(line: &[LineCell], cursor_col: u16, target: u16, app_cursor: bool) -> Vec<u8> {
     let end = input_end(line, cursor_col);
     let target = lead_col(line, target.min(end));
-    caret_moves(line, cursor_col, target)
+    caret_moves(line, cursor_col, target, app_cursor)
 }
 
 /// Bytes that delete the selected columns `[sel_start, sel_end]` from the shell
@@ -988,6 +991,7 @@ fn delete_selection_bytes(
     cursor_col: u16,
     sel_start: u16,
     sel_end: u16,
+    app_cursor: bool,
 ) -> Vec<u8> {
     let input_end = input_end(line, cursor_col);
     let start = lead_col(line, sel_start);
@@ -998,7 +1002,7 @@ fn delete_selection_bytes(
     if start >= end {
         return Vec::new();
     }
-    let mut bytes = caret_moves(line, cursor_col, end);
+    let mut bytes = caret_moves(line, cursor_col, end, app_cursor);
     bytes.extend(std::iter::repeat(0x7f).take(char_span(line, start, end)));
     bytes
 }
@@ -1023,29 +1027,33 @@ fn plan_selection_edit(
     snap: &VtScreenSnapshot,
     sel: &Selection,
     viewport_active: bool,
-    alt_screen: bool,
+    app_cursor: bool,
 ) -> SelectionEdit {
     let (s, e) = sel.ordered();
     let cur = snap.cursor;
-    if !viewport_active || alt_screen || !cur.visible || s.row != e.row || s.row != cur.row {
+    // The caret's row is editable on the primary screen and the alternate screen.
+    // Any other row is history: Delete must not rewrite it.
+    if !viewport_active || !cur.visible || s.row != e.row || s.row != cur.row {
         return SelectionEdit::ReadOnly;
     }
     let line = line_cells(snap, cur.row);
-    SelectionEdit::ActiveLine(delete_selection_bytes(&line, cur.col, s.col, e.col))
+    SelectionEdit::ActiveLine(delete_selection_bytes(
+        &line, cur.col, s.col, e.col, app_cursor,
+    ))
 }
 
 fn plan_click_caret(
     snap: &VtScreenSnapshot,
     pos: GridPos,
     viewport_active: bool,
-    alt_screen: bool,
+    app_cursor: bool,
 ) -> Vec<u8> {
     let cur = snap.cursor;
-    if !viewport_active || alt_screen || !cur.visible || pos.row != cur.row {
+    if !viewport_active || !cur.visible || pos.row != cur.row {
         return Vec::new();
     }
     let line = line_cells(snap, cur.row);
-    caret_move_bytes(&line, cur.col, pos.col)
+    caret_move_bytes(&line, cur.col, pos.col, app_cursor)
 }
 
 // ---------------------------------------------------------------------------
@@ -1065,8 +1073,8 @@ struct TermIvars {
     font_px: Cell<f64>,
     /// PostScript / family name. Default is Spline Sans Mono; other saved families stay.
     font_family: RefCell<String>,
-    /// Light grids use the Latte ANSI map so white is not `#FFFFFF` on white.
-    light_ansi: Cell<bool>,
+    /// 16 ANSI colors for the active terminal theme.
+    palette: Cell<[[u8; 3]; 16]>,
     ascender: Cell<f64>,
     fg: Cell<[u8; 3]>,
     bg: Cell<[u8; 3]>,
@@ -1283,7 +1291,7 @@ impl TermView {
             cell_h: Cell::new(16.0),
             font_px: Cell::new(15.0),
             font_family: RefCell::new("Spline Sans Mono".into()),
-            light_ansi: Cell::new(true),
+            palette: Cell::new(crate::ui::ansi::palette_for_preset("paiku-soft")),
             ascender: Cell::new(12.0),
             fg: Cell::new([0x1C, 0x1B, 0x1B]),
             bg: Cell::new([0xFF, 0xFF, 0xFF]),
@@ -1421,7 +1429,12 @@ impl TermView {
             let Some(vt) = grids.get(&id) else {
                 return;
             };
-            plan_click_caret(&vt.snapshot(), pos, vt.viewport_active(), vt.alt_screen())
+            plan_click_caret(
+                &vt.snapshot(),
+                pos,
+                vt.viewport_active(),
+                vt.wheel_modes().app_cursor,
+            )
         };
         if !bytes.is_empty() {
             let _ = self.ivars().hub.write(&id, &bytes);
@@ -1483,7 +1496,7 @@ impl TermView {
             &vt.snapshot(),
             &sel,
             vt.viewport_active(),
-            vt.alt_screen(),
+            vt.wheel_modes().app_cursor,
         ))
     }
 
@@ -1708,12 +1721,37 @@ impl TermView {
         }
     }
 
+    /// One device pixel, so neighboring cell fills overlap and retina does not
+    /// leave a hairline between rows (visible through a selection).
+    fn pixel_bleed(&self) -> f64 {
+        let backing = unsafe {
+            self.ns().convertRectToBacking(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(1.0, 1.0),
+            ))
+        };
+        let scale = backing.size.height;
+        if scale.is_finite() && scale > 0.0 {
+            1.0 / scale
+        } else {
+            0.5
+        }
+    }
+
+    fn set_antialias(&self, on: bool) {
+        if let Some(ctx) = unsafe { NSGraphicsContext::currentContext() } {
+            ctx.setShouldAntialias(on);
+        }
+    }
+
     fn paint(&self) {
         let bg = self.ivars().bg.get();
+        self.set_antialias(false);
         color_rgb(bg).setFill();
         objc2_app_kit::NSRectFill(self.ns().bounds());
 
         if let Some(reason) = self.ivars().fail_reason.borrow().clone() {
+            self.set_antialias(true);
             self.paint_fail_banner(&reason);
             return;
         }
@@ -1743,8 +1781,10 @@ impl TermView {
         let text_y_nudge =
             ((cell_h - self.ivars().ascender.get()).max(0.0) * 0.35).min(cell_h * 0.2);
         let fg_default = self.ivars().fg.get();
+        let palette = self.ivars().palette.get();
         let selection = self.ivars().selection.get();
         let sel_bg = mix_rgb(bg, fg_default, 0.32);
+        let bleed = self.pixel_bleed();
 
         for row in 0..snap.rows {
             for col in 0..snap.cols {
@@ -1755,42 +1795,67 @@ impl TermView {
                 if cell.wide_continuation {
                     continue;
                 }
-                let mut fg = match cell.fg {
-                    VtColor::Default => fg_default,
-                    VtColor::Indexed(i) => ansi_color(i, cell.bold, self.ivars().light_ansi.get()),
-                    VtColor::Rgb(rgb) => rgb,
-                };
                 let mut cell_bg = match cell.bg {
                     VtColor::Default => bg,
-                    VtColor::Indexed(i) => ansi_color(i, false, self.ivars().light_ansi.get()),
+                    VtColor::Indexed(i) => palette_color(&palette, i, false),
+                    VtColor::Rgb(rgb) => rgb,
+                };
+                let fg = match cell.fg {
+                    VtColor::Default => fg_default,
+                    VtColor::Indexed(i) => palette_color(&palette, i, cell.bold),
                     VtColor::Rgb(rgb) => rgb,
                 };
                 if cell.inverse {
-                    std::mem::swap(&mut fg, &mut cell_bg);
+                    cell_bg = fg;
                 }
                 if selection.is_some_and(|s| s.contains(row, col)) {
                     cell_bg = sel_bg;
                 }
-                let x = PAD + col as f64 * cell_w;
-                let y = PAD + row as f64 * cell_h;
-                let width = if cell.wide { 2.0 } else { 1.0 };
                 if cell_bg != bg {
+                    let x = PAD + col as f64 * cell_w;
+                    let y = PAD + row as f64 * cell_h;
+                    let width = if cell.wide { 2.0 } else { 1.0 };
                     color_rgb(cell_bg).setFill();
                     objc2_app_kit::NSRectFill(NSRect::new(
                         NSPoint::new(x, y),
-                        NSSize::new(width * cell_w, cell_h),
+                        NSSize::new(width * cell_w + bleed, cell_h + bleed),
                     ));
                 }
-                if !cell.contents.is_empty() {
-                    let text = NSString::from_str(&cell.contents);
-                    let face = if cell.bold { &bold } else { &font };
-                    let attrs = text_attrs(face, &color_rgb(fg));
-                    unsafe {
-                        text.drawAtPoint_withAttributes(
-                            NSPoint::new(x, y + text_y_nudge),
-                            Some(&attrs),
-                        );
-                    }
+            }
+        }
+
+        self.set_antialias(true);
+        for row in 0..snap.rows {
+            for col in 0..snap.cols {
+                let idx = (row as usize) * (snap.cols as usize) + (col as usize);
+                let Some(cell) = snap.cells.get(idx) else {
+                    continue;
+                };
+                if cell.wide_continuation || cell.contents.is_empty() {
+                    continue;
+                }
+                let mut fg = match cell.fg {
+                    VtColor::Default => fg_default,
+                    VtColor::Indexed(i) => palette_color(&palette, i, cell.bold),
+                    VtColor::Rgb(rgb) => rgb,
+                };
+                if cell.inverse {
+                    fg = match cell.bg {
+                        VtColor::Default => bg,
+                        VtColor::Indexed(i) => palette_color(&palette, i, false),
+                        VtColor::Rgb(rgb) => rgb,
+                    };
+                }
+                let x = PAD + col as f64 * cell_w;
+                let y = PAD + row as f64 * cell_h;
+                let text = NSString::from_str(&cell.contents);
+                let face = if cell.bold { &bold } else { &font };
+                let attrs = text_attrs(face, &color_rgb(fg));
+                unsafe {
+                    text.drawAtPoint_withAttributes(
+                        NSPoint::new(x, y + text_y_nudge),
+                        Some(&attrs),
+                    );
                 }
             }
         }
@@ -1798,11 +1863,13 @@ impl TermView {
         if snap.cursor.visible {
             let x = PAD + snap.cursor.col as f64 * cell_w;
             let y = PAD + snap.cursor.row as f64 * cell_h;
+            self.set_antialias(false);
             color_rgb(self.ivars().cursor.get()).setFill();
             objc2_app_kit::NSRectFill(NSRect::new(
                 NSPoint::new(x, y),
-                NSSize::new(cell_w, cell_h),
+                NSSize::new(cell_w + bleed, cell_h + bleed),
             ));
+            self.set_antialias(true);
         }
 
         if scrolled_up {
@@ -1976,12 +2043,20 @@ impl TermView {
             .map(|s| s.to_string())
             .unwrap_or_default();
         let control = flags.contains(NSEventModifierFlags::Control);
+        let app_cursor = self
+            .ivars()
+            .grids
+            .try_borrow()
+            .ok()
+            .and_then(|grids| grids.get(&id).map(|vt| vt.wheel_modes().app_cursor))
+            .unwrap_or(false);
         let mut bytes = encode_key(
             key_code,
             &text,
             control,
             flags.contains(NSEventModifierFlags::Shift),
             flags.contains(NSEventModifierFlags::Option),
+            app_cursor,
         );
         if let Some(edit) = self.plan_edit(&id) {
             self.clear_selection();
@@ -2155,7 +2230,7 @@ impl TermViewHost {
         }
     }
 
-    pub fn apply_theme(&self, background: &str, foreground: &str, cursor: &str) {
+    pub fn apply_theme(&self, background: &str, foreground: &str, cursor: &str, preset: &str) {
         let slot = self.view.lock();
         let Some(view) = slot.as_ref() else {
             return;
@@ -2169,9 +2244,9 @@ impl TermViewHost {
         if let Some(c) = parse_hex(cursor) {
             view.ivars().cursor.set(c);
         }
-        if let Some(bg) = parse_hex(background) {
-            view.ivars().light_ansi.set(crate::ui::ansi::is_light_surface(bg));
-        }
+        view.ivars()
+            .palette
+            .set(crate::ui::ansi::palette_for_preset(preset));
         view.ns().setNeedsDisplay(true);
     }
 
@@ -2434,17 +2509,24 @@ fn schedule_live_activate(view_ptr: usize) {
     });
 }
 
-fn encode_key(key_code: u16, text: &str, control: bool, shift: bool, option: bool) -> Vec<u8> {
+fn encode_key(
+    key_code: u16,
+    text: &str,
+    control: bool,
+    shift: bool,
+    option: bool,
+    app_cursor: bool,
+) -> Vec<u8> {
     match key_code {
         36 | 76 => return b"\r".to_vec(),
         48 => return b"\t".to_vec(),
         51 => return vec![0x7f],
         53 => return vec![0x1b],
         117 => return b"\x1b[3~".to_vec(),
-        126 => return arrow(b'A', shift, option, control),
-        125 => return arrow(b'B', shift, option, control),
-        124 => return arrow(b'C', shift, option, control),
-        123 => return arrow(b'D', shift, option, control),
+        126 => return arrow(b'A', shift, option, control, false),
+        125 => return arrow(b'B', shift, option, control, false),
+        124 => return arrow(b'C', shift, option, control, app_cursor),
+        123 => return arrow(b'D', shift, option, control, app_cursor),
         _ => {}
     }
     if control {
@@ -2461,7 +2543,10 @@ fn encode_key(key_code: u16, text: &str, control: bool, shift: bool, option: boo
     text.as_bytes().to_vec()
 }
 
-fn arrow(final_byte: u8, shift: bool, option: bool, control: bool) -> Vec<u8> {
+/// Unmodified cursor key. DECCKM (DEC private mode 1) sends `ESC O`, otherwise `ESC [`.
+/// Modified keys stay CSI (`ESC [ 1 ; mod letter`) either way.
+/// Keyboard Left/Right and click-to-caret pass `app_cursor`. Keyboard Up/Down pass false.
+fn arrow(final_byte: u8, shift: bool, option: bool, control: bool, app_cursor: bool) -> Vec<u8> {
     let mut modifier = 1;
     if shift {
         modifier += 1;
@@ -2474,14 +2559,15 @@ fn arrow(final_byte: u8, shift: bool, option: bool, control: bool) -> Vec<u8> {
     }
     let letter = final_byte as char;
     if modifier == 1 {
-        format!("\u{1b}[{letter}").into_bytes()
+        let mid = if app_cursor { 'O' } else { '[' };
+        format!("\u{1b}{mid}{letter}").into_bytes()
     } else {
         format!("\u{1b}[1;{modifier}{letter}").into_bytes()
     }
 }
 
-fn ansi_color(index: u8, bold: bool, light_surface: bool) -> [u8; 3] {
-    crate::ui::ansi::ansi_rgb(index, bold, light_surface)
+fn palette_color(palette: &[[u8; 3]; 16], index: u8, bold: bool) -> [u8; 3] {
+    crate::ui::ansi::palette_index(palette, index, bold)
 }
 
 fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
@@ -2540,9 +2626,10 @@ mod tests {
 
     #[test]
     fn encode_key_enter_and_arrows() {
-        assert_eq!(encode_key(36, "", false, false, false), b"\r");
-        assert_eq!(encode_key(126, "", false, false, false), b"\x1b[A");
-        assert_eq!(encode_key(0, "a", true, false, false), vec![1]);
+        assert_eq!(encode_key(36, "", false, false, false, false), b"\r");
+        assert_eq!(encode_key(126, "", false, false, false, false), b"\x1b[A");
+        assert_eq!(encode_key(126, "", false, false, false, true), b"\x1b[A");
+        assert_eq!(encode_key(0, "a", true, false, false, false), vec![1]);
     }
 
     #[test]
@@ -2680,7 +2767,12 @@ mod tests {
     }
 
     fn plan(vt: &BridgeVtTerminal, s: Selection) -> SelectionEdit {
-        plan_selection_edit(&vt.snapshot(), &s, vt.viewport_active(), vt.alt_screen())
+        plan_selection_edit(
+            &vt.snapshot(),
+            &s,
+            vt.viewport_active(),
+            vt.wheel_modes().app_cursor,
+        )
     }
 
     #[test]
@@ -2751,7 +2843,30 @@ mod tests {
         let mut alt = prompt_vt(b"$ vim");
         alt.write(b"\x1b[?1049hfile text");
         assert!(alt.alt_screen());
-        assert_eq!(plan(&alt, sel(0, 0, 3)), SelectionEdit::ReadOnly);
+        let snap = alt.snapshot();
+        let row = snap.cursor.row;
+        let other = if row == 0 { 1 } else { 0 };
+        assert_eq!(
+            plan(&alt, sel(other, 0, 3)),
+            SelectionEdit::ReadOnly,
+            "a different alt-screen row is not the input"
+        );
+        let SelectionEdit::ActiveLine(bytes) = plan(&alt, sel(row, 0, 3)) else {
+            panic!("caret-row selection on the alt screen must delete");
+        };
+        assert!(bytes.ends_with(&[0x7f]), "{bytes:?}");
+    }
+
+    #[test]
+    fn fr7_delete_selection_uses_decckm_arrows() {
+        let vt = prompt_vt(b"$ echo hello\x1b[5D\x1b[?1h");
+        assert!(vt.wheel_modes().app_cursor);
+        let SelectionEdit::ActiveLine(bytes) = plan(&vt, sel(1, 2, 5)) else {
+            panic!("input-line selection must delete");
+        };
+        assert!(bytes.starts_with(b"\x1bOD"), "{bytes:?}");
+        assert!(bytes.ends_with(&[0x7f]));
+        assert!(!bytes.windows(3).any(|w| w == b"\x1b[D"));
     }
 
     #[test]
@@ -2760,6 +2875,7 @@ mod tests {
         let snap = vt.snapshot();
         let click = |row, col| plan_click_caret(&snap, GridPos { row, col }, true, false);
         assert_eq!(click(1, 2), b"\x1b[D".repeat(10));
+        assert_eq!(click(1, 7), b"\x1b[D".repeat(5), "click on h");
         assert_eq!(click(1, 12), Vec::<u8>::new());
         assert_eq!(click(1, 39), Vec::<u8>::new(), "clamped to input end");
         assert_eq!(click(0, 3), Vec::<u8>::new(), "scrollback click never edits");
@@ -2770,6 +2886,53 @@ mod tests {
             b"\x1b[C".repeat(5)
         );
         assert!(plan_click_caret(&snap, GridPos { row: 1, col: 7 }, false, false).is_empty());
+    }
+
+    #[test]
+    fn fr7_click_caret_alt_screen_and_decckm_match_left_right() {
+        let mut alt = BridgeVtTerminal::new(40, 6);
+        alt.write(b"\x1b[?1049hhello");
+        assert!(alt.alt_screen());
+        assert!(!alt.wheel_modes().app_cursor);
+        let snap = alt.snapshot();
+        let row = snap.cursor.row;
+        let col = snap.cursor.col;
+        assert!(col >= 5, "cursor sits after hello, col={col}");
+        let on_row = plan_click_caret(&snap, GridPos { row, col: 0 }, true, false);
+        assert_eq!(on_row, b"\x1b[D".repeat(col as usize));
+        assert_eq!(
+            on_row,
+            encode_key(123, "", false, false, false, false).repeat(col as usize)
+        );
+        let other = if row == 0 { 1 } else { 0 };
+        assert!(
+            plan_click_caret(&snap, GridPos { row: other, col: 0 }, true, false).is_empty(),
+            "a different row sends nothing"
+        );
+        assert!(
+            plan_click_caret(&snap, GridPos { row, col: 0 }, false, false).is_empty(),
+            "unpinned viewport sends nothing"
+        );
+
+        let mut parked = prompt_vt(b"$ echo hello\x1b[10D\x1b[?1h");
+        assert!(parked.wheel_modes().app_cursor, "DECCKM on");
+        let snap = parked.snapshot();
+        assert_eq!(snap.cursor.col, 2);
+        let right = plan_click_caret(&snap, GridPos { row: 1, col: 7 }, true, true);
+        assert_eq!(right, b"\x1bOC".repeat(5));
+        assert_eq!(
+            right,
+            encode_key(124, "", false, false, false, true).repeat(5)
+        );
+        assert_eq!(encode_key(123, "", false, false, false, true), b"\x1bOD");
+        assert_eq!(encode_key(124, "", false, false, false, true), b"\x1bOC");
+        assert_eq!(encode_key(123, "", false, false, false, false), b"\x1b[D");
+        assert_eq!(encode_key(124, "", false, false, false, false), b"\x1b[C");
+        assert_eq!(
+            arrow(b'D', true, false, false, true),
+            b"\x1b[1;2D",
+            "modified left stays CSI when DECCKM is on"
+        );
     }
 
     #[test]
@@ -2796,12 +2959,12 @@ mod tests {
         let mut vt = NativeVt::new(40, 6).expect("native open");
         vt.write(b"history line\r\n$ echo hello");
         let s = |vt: &NativeVt, c0, c1| {
-            plan_selection_edit(&vt.snapshot(), &sel(1, c0, c1), true, vt.alt_screen())
+            plan_selection_edit(&vt.snapshot(), &sel(1, c0, c1), true, false)
         };
         assert_eq!(s(&vt, 7, 11), SelectionEdit::ActiveLine(vec![0x7f; 5]));
         assert_eq!(s(&vt, 7, 35), SelectionEdit::ActiveLine(vec![0x7f; 5]));
         assert_eq!(
-            plan_selection_edit(&vt.snapshot(), &sel(0, 0, 6), true, vt.alt_screen()),
+            plan_selection_edit(&vt.snapshot(), &sel(0, 0, 6), true, false),
             SelectionEdit::ReadOnly
         );
         let snap = vt.snapshot();
@@ -2816,10 +2979,25 @@ mod tests {
         assert!(vt.alt_screen(), "ACTIVE_SCREEN must report alternate");
         let snap = vt.snapshot();
         let row = snap.cursor.row;
+        let col = snap.cursor.col;
+        let SelectionEdit::ActiveLine(deleted) =
+            plan_selection_edit(&snap, &sel(row, 0, 20), true, false)
+        else {
+            panic!("caret-row selection on the alt screen must delete");
+        };
+        assert!(deleted.ends_with(&[0x7f]), "{deleted:?}");
+        let other = if row == 0 { 1 } else { 0 };
         assert_eq!(
-            plan_selection_edit(&snap, &sel(row, 0, 20), true, vt.alt_screen()),
+            plan_selection_edit(&snap, &sel(other, 0, 3), true, false),
             SelectionEdit::ReadOnly
         );
+        assert!(col > 0, "vim leaves the caret past column 0");
+        assert_eq!(
+            plan_click_caret(&snap, GridPos { row, col: 0 }, true, false),
+            b"\x1b[D".repeat(col as usize),
+            "alt-screen click on the caret row still walks left"
+        );
+        assert!(plan_click_caret(&snap, GridPos { row: other, col: 0 }, true, false).is_empty());
     }
 
     #[test]

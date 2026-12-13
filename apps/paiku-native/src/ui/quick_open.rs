@@ -412,20 +412,20 @@ impl QuickOpenController {
     fn refilter(&self) {
         let query = self.search.stringValue().to_string();
         let indexed = self.indexed.borrow();
-        if indexed.is_empty() && query.is_empty() {
-            // Still empty workspace case handled in show().
-        }
         let hits: Vec<String> = filter_quick_open_paths(&indexed, &query, QUICK_OPEN_SHOW_CAP)
             .into_iter()
             .map(|s| s.to_string())
             .collect();
+        let no_workspace = indexed.is_empty();
         drop(indexed);
-        let empty_msg = if hits.is_empty() {
-            if self.indexed.borrow().is_empty() {
-                "Open a Terminal folder first"
-            } else {
-                "No matching files"
-            }
+        let trimmed = query.trim().chars().count();
+        // No workspace keeps the existing empty state. A short query lists no paths.
+        let empty_msg = if no_workspace {
+            "Open a Terminal folder first"
+        } else if trimmed < 2 {
+            "Type at least 2 characters"
+        } else if hits.is_empty() {
+            "No matching files"
         } else {
             ""
         };
@@ -440,9 +440,7 @@ impl QuickOpenController {
             unsafe {
                 self.empty.setStringValue(&NSString::from_str(empty_msg));
                 self.empty.setHidden(false);
-                // Keep scroll visible when workspace exists but filter empty.
-                let hide_list = self.indexed.borrow().is_empty();
-                self.scroll.setHidden(hide_list);
+                self.scroll.setHidden(true);
             }
         }
         self.rebuild_rows();

@@ -6,6 +6,7 @@ pub mod banner;
 pub mod browse;
 pub mod colors;
 pub mod connect;
+pub mod editor_find;
 pub mod file_tree;
 pub mod fonts;
 mod markdown_paint;

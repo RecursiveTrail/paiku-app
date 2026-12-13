@@ -64,6 +64,8 @@ Bundled software-dev team skills (shipped **0.4.20**): `p-ceo` / `p-grill` / `p-
 
 Agent scroll, one-dialog updater, Claude session picker, and subagent badge (shipped **0.4.22**): wheel scrolls full-screen agents; Check for Updates shows one dialog; ⌘⇧O opens the Claude session picker; tab pills show `⚙ N` while subagents run — [`docs/agent-kb/paiku-claude-sessions.md`](paiku-claude-sessions.md).
 
+Launch count, Markdown blocks, editor find, and caret edits (shipped **0.4.29**): one anonymous launch ping for a date-range user count; Markdown lists keep bold and inline code together, with full-width code, tables, quotes, and heading rules; ⌘F in the open file; ⌘P waits for two characters; file-tab path menu; Preferences Close on the left; each terminal preset has its own palette; a click or Delete on the caret’s row edits that row.
+
 Reload folder (shipped **0.4.28**): the explorer header re-reads the open folder from a Material Symbols refresh button left of Collapse.
 
 Terminal links and tab rules (shipped **0.4.27**): ⌘-click a file path in the terminal to open it in the editor, and click an `http://` or `https://` address to open the browser. Only the selected tab has an edge. File-tree names are centered. Open in Browser uses the default web browser.

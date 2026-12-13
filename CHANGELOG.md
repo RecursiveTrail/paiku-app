@@ -4,6 +4,28 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.29] - 2026-12-13
+
+### Added
+
+- Paiku.app sends one silent ping each time it launches, so Google Analytics can count how many Macs opened the app in a date range. The ping is an anonymous id stored on that Mac. Pack files and terminal text stay on the machine. There is no prompt.
+- With a file open in the editor, ⌘F finds in that file. Next and previous wrap. Esc hides the bar. With no file open, ⌘F does nothing.
+- Right-click a file tab to copy its path, copy the path relative to the open folder, add that path to the terminal, or reveal the file in Finder.
+
+### Changed
+
+- Go to File (⌘P) lists paths only after the query has two characters.
+- Preferences shows Close on the left and Save on the right.
+- Each terminal color preset uses its own 16 colors. Selected cells no longer show hairline gaps.
+- Markdown preview paints full-width code blocks, wrapping tables, quote bars, and heading rules. A tight list keeps bold text and inline code on the same line.
+
+### Fixed
+
+- Clicking the caret’s row moves the caret, including while a full-screen agent is running.
+- Selecting text on that row and pressing Delete removes it.
+
+Pack format: **unchanged**.
+
 ## [0.4.28] - 2026-12-13
 
 ### Added

@@ -29,6 +29,11 @@ const CLIPBOARD_OPTIONS: &[(&str, &str)] = &[
 
 const BOOL_OPTIONS: &[(&str, &str)] = &[("Yes", "true"), ("No", "false")];
 
+/// Close sits on the left. Save sits on the right. Same width, 10pt gap.
+const PREFS_CLOSE_X: f64 = 320.0;
+const PREFS_SAVE_X: f64 = 410.0;
+const PREFS_BTN_W: f64 = 80.0;
+
 pub struct PrefsController {
     window: Retained<NSWindow>,
     workbench_popup: Retained<NSPopUpButton>,
@@ -236,15 +241,21 @@ impl PrefsController {
             NSRect::new(NSPoint::new(20.0, 38.0), NSSize::new(480.0, field_h)),
             BOOL_OPTIONS,
         );
-        let btn_save = rounded_button(
-            mtm,
-            "Save",
-            NSRect::new(NSPoint::new(320.0, 6.0), NSSize::new(80.0, tokens::CHROME_BTN_H)),
-        );
         let btn_close = rounded_button(
             mtm,
             "Close",
-            NSRect::new(NSPoint::new(410.0, 6.0), NSSize::new(80.0, tokens::CHROME_BTN_H)),
+            NSRect::new(
+                NSPoint::new(PREFS_CLOSE_X, 6.0),
+                NSSize::new(PREFS_BTN_W, tokens::CHROME_BTN_H),
+            ),
+        );
+        let btn_save = rounded_button(
+            mtm,
+            "Save",
+            NSRect::new(
+                NSPoint::new(PREFS_SAVE_X, 6.0),
+                NSSize::new(PREFS_BTN_W, tokens::CHROME_BTN_H),
+            ),
         );
         unsafe {
             content.addSubview(&heading);
@@ -362,5 +373,16 @@ impl PrefsController {
             ));
         terminal_prefs::save_prefs(&prefs)?;
         Ok(prefs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_button_is_left_of_save() {
+        assert!(PREFS_CLOSE_X + PREFS_BTN_W <= PREFS_SAVE_X);
+        assert!(PREFS_CLOSE_X < PREFS_SAVE_X);
     }
 }

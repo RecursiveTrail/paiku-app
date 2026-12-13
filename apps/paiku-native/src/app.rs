@@ -857,6 +857,30 @@ define_class!(
                 t.tree_add_to_terminal();
             }
         }
+        #[unsafe(method(termPreviewTabCopyAbs:))]
+        fn term_preview_tab_copy_abs(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.copy_preview_tab_path(true);
+            }
+        }
+        #[unsafe(method(termPreviewTabCopyRel:))]
+        fn term_preview_tab_copy_rel(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.copy_preview_tab_path(false);
+            }
+        }
+        #[unsafe(method(termPreviewTabAddToTerminal:))]
+        fn term_preview_tab_add_to_terminal(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.add_preview_tab_to_terminal();
+            }
+        }
+        #[unsafe(method(termPreviewTabReveal:))]
+        fn term_preview_tab_reveal(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.reveal_preview_tab();
+            }
+        }
         #[unsafe(method(termTreeRename:))]
         fn term_tree_rename(&self, _sender: Option<&AnyObject>) {
             self.prompt_tree_rename();
@@ -1254,6 +1278,12 @@ impl AppDelegate {
         self.poll_agent_hooks(true);
         self.ensure_hook_poll_loop();
         self.schedule_resume_drain();
+
+        // One anonymous launch ping after the window can show. Not per tab or window.
+        // Smoke runs do not call the sender, so they do not count as users.
+        if crate::launch_ping::should_attempt_ping(std::env::vars_os().map(|(name, _)| name)) {
+            crate::launch_ping::send_launch_ping_once();
+        }
 
         // Schedule non-HID smokes BEFORE modal alerts — `runModal` would block spawn forever.
         if std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some() {
@@ -3622,6 +3652,56 @@ for w in info {{
                     return false;
                 }
                 let flags = ev.modifierFlags();
+                if matches!(ev.r#type(), NSEventType::KeyDown) {
+                    let ch = ev
+                        .charactersIgnoringModifiers()
+                        .map(|s| s.to_string().to_lowercase())
+                        .unwrap_or_default();
+                    let plain_cmd = flags.contains(NSEventModifierFlags::Command)
+                        && !flags.contains(NSEventModifierFlags::Control)
+                        && !flags.contains(NSEventModifierFlags::Shift)
+                        && !flags.contains(NSEventModifierFlags::Option);
+                    // ⌘F finds in the open editor file. No preview: consume without showing find.
+                    if plain_cmd && ch == "f" {
+                        if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
+                            if let Some(t) = slot.as_mut() {
+                                t.command_find();
+                            }
+                        }
+                        return true;
+                    }
+                    // Esc hides find so the shell does not see the key.
+                    if ev.keyCode() == 53
+                        && !flags.contains(NSEventModifierFlags::Command)
+                        && !flags.contains(NSEventModifierFlags::Control)
+                    {
+                        let open = this
+                            .ivars()
+                            .terminal
+                            .try_borrow()
+                            .ok()
+                            .and_then(|slot| slot.as_ref().map(|t| t.find_is_open()))
+                            .unwrap_or(false);
+                        if open {
+                            if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
+                                if let Some(t) = slot.as_mut() {
+                                    t.dismiss_find();
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                }
+                let find_editing = this
+                    .ivars()
+                    .terminal
+                    .try_borrow()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|t| t.find_field_is_editing()))
+                    .unwrap_or(false);
+                if find_editing {
+                    return false;
+                }
                 if matches!(ev.r#type(), NSEventType::KeyDown)
                     && flags.contains(NSEventModifierFlags::Command)
                     && !flags.contains(NSEventModifierFlags::Control)
@@ -4584,6 +4664,15 @@ fn show_alert(title: &str, message: &str) {
     alert.runModal();
 }
 
+fn preview_path_menu_action(title: &str) -> objc2::runtime::Sel {
+    match title {
+        "Copy Relative Path" => sel!(termPreviewTabCopyRel:),
+        "Add to Terminal" => sel!(termPreviewTabAddToTerminal:),
+        "Reveal in Finder" => sel!(termPreviewTabReveal:),
+        _ => sel!(termPreviewTabCopyAbs:),
+    }
+}
+
 impl AppDelegate {
     fn open_tab_context_menu(&self, sender: Option<&AnyObject>, preview: bool) {
         let idx: isize = sender
@@ -4606,22 +4695,32 @@ impl AppDelegate {
             (term.tab_menu_flags(), term.menu_anchor())
         };
         let menu = NSMenu::new(mtm);
-        let items = [
-            ("Close", sel!(termTabMenuClose:), flags.close),
-            ("Close Others", sel!(termTabMenuCloseOthers:), flags.close_others),
-            (
-                "Close Tabs to the Right",
-                sel!(termTabMenuCloseRight:),
-                flags.close_right,
-            ),
-            (
-                "Close Tabs to the Left",
-                sel!(termTabMenuCloseLeft:),
-                flags.close_left,
-            ),
-            ("Close All", sel!(termTabMenuCloseAll:), flags.close_all),
-        ];
-        for (title, action, enabled) in items {
+        if preview {
+            for title in tab_layout::preview_path_menu_titles() {
+                let item = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(mtm),
+                        &NSString::from_str(title),
+                        Some(preview_path_menu_action(title)),
+                        &NSString::from_str(""),
+                    )
+                };
+                unsafe {
+                    item.setTarget(Some(self));
+                }
+                item.setEnabled(true);
+                menu.addItem(&item);
+            }
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for title in tab_layout::tab_close_menu_titles() {
+            let (action, enabled) = match *title {
+                "Close" => (sel!(termTabMenuClose:), flags.close),
+                "Close Others" => (sel!(termTabMenuCloseOthers:), flags.close_others),
+                "Close Tabs to the Right" => (sel!(termTabMenuCloseRight:), flags.close_right),
+                "Close Tabs to the Left" => (sel!(termTabMenuCloseLeft:), flags.close_left),
+                _ => (sel!(termTabMenuCloseAll:), flags.close_all),
+            };
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),

@@ -21,6 +21,27 @@ pub struct TabMenuFlags {
     pub close_all: bool,
 }
 
+/// Path actions on a preview file tab, above the close items. Session tabs omit these.
+pub fn preview_path_menu_titles() -> &'static [&'static str] {
+    &[
+        "Copy Path",
+        "Copy Relative Path",
+        "Add to Terminal",
+        "Reveal in Finder",
+    ]
+}
+
+/// Close commands shared by session tabs and preview file tabs.
+pub fn tab_close_menu_titles() -> &'static [&'static str] {
+    &[
+        "Close",
+        "Close Others",
+        "Close Tabs to the Right",
+        "Close Tabs to the Left",
+        "Close All",
+    ]
+}
+
 /// Items that would close nothing are disabled.
 pub fn tab_menu_flags(count: usize, index: usize) -> TabMenuFlags {
     if count == 0 || index >= count {
@@ -361,6 +382,30 @@ mod tests {
 
     fn ids(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("t{i}")).collect()
+    }
+
+    #[test]
+    fn preview_tab_menu_adds_path_actions_above_close() {
+        let path = preview_path_menu_titles();
+        let close = tab_close_menu_titles();
+        assert_eq!(
+            path,
+            &[
+                "Copy Path",
+                "Copy Relative Path",
+                "Add to Terminal",
+                "Reveal in Finder",
+            ]
+        );
+        assert!(close.starts_with(&["Close"]));
+        assert!(!close.iter().any(|t| path.contains(t)));
+        let session: Vec<&str> = close.to_vec();
+        assert!(!session.iter().any(|t| {
+            matches!(
+                *t,
+                "Copy Path" | "Copy Relative Path" | "Add to Terminal" | "Reveal in Finder"
+            )
+        }));
     }
 
     #[test]

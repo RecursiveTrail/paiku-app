@@ -40,12 +40,7 @@ pub struct PreviewPalette {
 
 impl PreviewPalette {
     /// Build accents from editor bg/fg/muted; readable on light and dark presets.
-    pub fn from_editor(
-        foreground: Rgb8,
-        muted: Rgb8,
-        background: Rgb8,
-        is_dark: bool,
-    ) -> Self {
+    pub fn from_editor(foreground: Rgb8, muted: Rgb8, background: Rgb8, is_dark: bool) -> Self {
         if is_dark {
             Self {
                 foreground,
@@ -276,6 +271,92 @@ pub fn highlight_text(path: &str, content: &str, palette: &PreviewPalette) -> Hi
     }
 }
 
+/// Syntax-color a fenced snippet with the editor palette. No line-number gutter.
+/// Unknown or missing languages are one foreground run.
+pub fn highlight_snippet(
+    language: Option<&str>,
+    content: &str,
+    palette: &PreviewPalette,
+) -> Vec<TextRun> {
+    let Some(wanted) = language.and_then(syntax_name_for_fence) else {
+        return plain_runs(content, palette.foreground);
+    };
+    let ss = syntax_set();
+    let syntax = ss.find_syntax_by_name(wanted).or_else(|| match wanted {
+        "TypeScript" => ss.find_syntax_by_name("JavaScript"),
+        "TOML" => ss.find_syntax_by_name("YAML"),
+        "Swift" => ss.find_syntax_by_name("Rust"),
+        _ => None,
+    });
+    let Some(syntax) = syntax else {
+        return plain_runs(content, palette.foreground);
+    };
+    if syntax.name == "Plain Text" {
+        return plain_runs(content, palette.foreground);
+    }
+
+    let mut parse_state = ParseState::new(syntax);
+    let mut stack = ScopeStack::new();
+    let mut runs = Vec::new();
+    for line in LinesWithEndings::from(content) {
+        let ops = parse_state.parse_line(line, ss).unwrap_or_default();
+        for (region, op) in ScopeRegionIterator::new(&ops, line) {
+            let _ = stack.apply(op);
+            if region.is_empty() {
+                continue;
+            }
+            let scopes = format!("{stack}");
+            push_run(&mut runs, region, color_for_scopes(&scopes, palette));
+        }
+    }
+    if runs.is_empty() {
+        plain_runs(content, palette.foreground)
+    } else {
+        runs
+    }
+}
+
+fn plain_runs(content: &str, color: Rgb8) -> Vec<TextRun> {
+    if content.is_empty() {
+        Vec::new()
+    } else {
+        vec![TextRun {
+            text: content.to_string(),
+            color,
+        }]
+    }
+}
+
+/// Map a fence info token to a syntect syntax name. Unknown tokens are `None`.
+fn syntax_name_for_fence(language: &str) -> Option<&'static str> {
+    let token = language.split_whitespace().next()?.trim();
+    let token = token.trim_start_matches('.');
+    let token = token.trim_matches(|c: char| matches!(c, '{' | '}'));
+    if token.is_empty() {
+        return None;
+    }
+    Some(match token.to_ascii_lowercase().as_str() {
+        "rust" | "rs" => "Rust",
+        "python" | "py" => "Python",
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "ts" | "typescript" | "tsx" => "TypeScript",
+        "json" => "JSON",
+        "sh" | "bash" | "zsh" | "shell" => "Bourne Again Shell (bash)",
+        "css" => "CSS",
+        "html" | "htm" => "HTML",
+        "yaml" | "yml" => "YAML",
+        "toml" => "YAML",
+        "swift" => "Swift",
+        "go" => "Go",
+        "c" => "C",
+        "cpp" | "c++" | "cc" | "cxx" | "h" | "hpp" | "hh" => "C++",
+        "rb" | "ruby" => "Ruby",
+        "java" => "Java",
+        "md" | "markdown" | "mdx" => "Markdown",
+        _ => return None,
+    })
+}
+
 /// Plain status / binary message — no gutter (FR1).
 pub fn plain_message(text: &str, color: Rgb8) -> HighlightedPreview {
     HighlightedPreview {
@@ -331,9 +412,40 @@ mod tests {
         assert!(text.contains("2 │ "), "{text}");
         assert!(text.contains("fn main"), "{text}");
         // Keyword should not be solely foreground for the whole file.
-        let colors: std::collections::HashSet<_> =
-            out.runs.iter().map(|r| r.color).collect();
+        let colors: std::collections::HashSet<_> = out.runs.iter().map(|r| r.color).collect();
         assert!(colors.len() > 1, "expected syntax colors, got {colors:?}");
+    }
+
+    #[test]
+    fn snippet_colors_known_language_without_a_gutter() {
+        let src = "fn main() {\n    let answer = 42;\n}\n";
+        let runs = highlight_snippet(Some("rust"), src, &light_palette());
+        let text = runs_to_string(&runs);
+        assert!(text.contains("fn main"), "{text}");
+        assert!(text.contains("42"), "{text}");
+        assert!(!text.contains('│'), "{text}");
+        assert!(
+            !text.contains("1 "),
+            "fence snippets must not grow a line-number gutter: {text}"
+        );
+        let colors: std::collections::HashSet<_> = runs.iter().map(|r| r.color).collect();
+        assert!(
+            colors.len() > 1,
+            "expected editor-palette colors, got {colors:?}"
+        );
+    }
+
+    #[test]
+    fn snippet_unknown_language_is_one_color_without_a_gutter() {
+        let src = "plain fence\nstill plain\n";
+        let runs = highlight_snippet(None, src, &light_palette());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].color, light_palette().foreground);
+        assert!(!runs[0].text.contains('│'));
+        let unknown = highlight_snippet(Some("not-a-language"), src, &light_palette());
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown[0].color, light_palette().foreground);
+        assert!(!unknown[0].text.contains('│'));
     }
 
     #[test]

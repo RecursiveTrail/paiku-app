@@ -8,6 +8,7 @@ use crate::pty_term::PtyHub;
 use crate::state::{home_cwd, AppState, TabState};
 use crate::term_view::TermViewHost;
 use crate::ui::actions::wire_button;
+use crate::ui::editor_find::{self, FindBar};
 use crate::ui::file_tree::FileTreePanel;
 use crate::ui::preview_text::{self, enable_preview_hscroll};
 use crate::ui::splitter::{PaneSplitter, SPLIT_HIT_W, SPLIT_PREVIEW, SPLIT_TREE};
@@ -29,7 +30,7 @@ use objc2_app_kit::{
     NSButton, NSEventType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView,
     NSView,
 };
-use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRange, NSRect, NSSize, NSString};
 use paiku_host::clipboard;
 use paiku_host::session::resume_command;
 use paiku_host::terminal_prefs::{
@@ -52,6 +53,8 @@ pub struct TerminalController {
     pub(crate) file_tree: FileTreePanel,
     preview_scroll: Retained<NSScrollView>,
     preview: Retained<NSTextView>,
+    /// Query / previous / next under the file tabs. Hidden until ⌘F with a preview open.
+    find_bar: FindBar,
     toolbar: Retained<NSView>,
     tab_bar: Retained<NSView>,
     /// 1pt rule between the session strip and the tree | editor | terminal row.
@@ -327,6 +330,7 @@ impl TerminalController {
         }
         let split_tree = PaneSplitter::new(mtm, SPLIT_TREE);
         let split_preview = PaneSplitter::new(mtm, SPLIT_PREVIEW);
+        let find_bar = FindBar::new(mtm);
         let prefs = terminal_prefs::load_prefs();
         let tree_frac = clamp_terminal_tree_frac(prefs.terminal_tree_frac);
         let preview_frac_of_rest = clamp_terminal_preview_frac(prefs.terminal_preview_frac);
@@ -347,6 +351,7 @@ impl TerminalController {
             root.addSubview(&btn_reveal);
             root.addSubview(&preview_tab_bar);
             root.addSubview(&preview_scroll);
+            root.addSubview(find_bar.view());
             root.addSubview(split_tree.ns());
             root.addSubview(split_preview.ns());
             root.addSubview(&panes);
@@ -369,6 +374,7 @@ impl TerminalController {
             file_tree,
             preview_scroll,
             preview,
+            find_bar,
             toolbar,
             tab_bar,
             session_rule,
@@ -446,6 +452,8 @@ impl TerminalController {
         paint_rgb(&self.preview_tab_bar, editor.editor.background);
         paint_clear(&self.preview_tab_doc);
         paint_rgb(&self.preview_rule, editor.editor.border);
+        self.find_bar
+            .apply_colors(editor.editor.background, editor.editor.foreground);
         apply_label_ink(&self.workspace_label, workbench.workbench.ink);
         let tree = crate::ui::file_tree::tree_chrome(workbench);
         paint_rgb(&self.tree_bg, tree.background);
@@ -469,7 +477,8 @@ impl TerminalController {
         // Product Vt/TermView pane visibly tracks theme Save.
         let family = terminal_prefs::resolve_terminal_font_family(&terminal.font_family);
         self.term_view.apply_font(&family, terminal.font_size);
-        self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
+        self.term_view
+            .apply_theme(&term_bg, &term_fg, &term_cursor, &terminal.preset);
         unsafe {
             self.workspace_label
                 .setFont(Some(&crate::ui::fonts::ui_font_bold(tokens::font_ui())));
@@ -498,6 +507,14 @@ impl TerminalController {
         self.install_preview_context_menu(target);
         self.file_tree.wire_target(target);
         self.file_tree.install_context_menu(self.mtm, target);
+        let owner = self as *mut Self as usize;
+        self.find_bar.bind(
+            owner,
+            Self::find_query_changed,
+            Self::find_go_next,
+            Self::find_go_prev,
+            Self::find_dismiss_from_field,
+        );
         self.rebuild_tabs();
         self.reload_tree();
         self.install_term_link_hook();
@@ -772,7 +789,9 @@ impl TerminalController {
             } else {
                 0.0
             };
-            let preview_body_h = (body_h - preview_tabs_h).max(0.0);
+            let show_find = preview_visible && self.find_bar.is_open();
+            let find_h = if show_find { editor_find::FIND_BAR_H } else { 0.0 };
+            let preview_body_h = (body_h - preview_tabs_h - find_h).max(0.0);
             self.preview_tab_bar.setFrame(NSRect::new(
                 NSPoint::new(preview_x, rows.column_header_y),
                 NSSize::new(pw, preview_tabs_h),
@@ -783,6 +802,13 @@ impl TerminalController {
                 NSSize::new(pw.max(0.0), 1.0),
             ));
             self.preview_rule.setHidden(!preview_visible);
+            self.find_bar.place(
+                NSRect::new(
+                    NSPoint::new(preview_x, body_y + preview_body_h),
+                    NSSize::new(pw, find_h),
+                ),
+                show_find,
+            );
             self.preview_scroll.setFrame(NSRect::new(
                 NSPoint::new(preview_x, body_y),
                 NSSize::new(pw, preview_body_h),
@@ -972,7 +998,8 @@ impl TerminalController {
         self.set_status(&status);
         let prefs = terminal_prefs::load_prefs();
         let (term_bg, term_fg, term_cursor, _) = effective_terminal_colors(&prefs.theme);
-        self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
+        self.term_view
+            .apply_theme(&term_bg, &term_fg, &term_cursor, &prefs.theme.preset);
     }
 
     pub fn ensure_initial_tab(&mut self) {
@@ -1468,6 +1495,118 @@ impl TerminalController {
         self.term_view.focus_active();
     }
 
+    pub fn find_is_open(&self) -> bool {
+        self.find_bar.is_open()
+    }
+
+    pub fn find_field_is_editing(&self) -> bool {
+        self.find_bar.is_field_editing()
+    }
+
+    /// ⌘F while Terminal is front. No open preview: leave the bar hidden.
+    pub fn command_find(&mut self) {
+        if !self.route_visible || self.open_previews.is_empty() {
+            return;
+        }
+        let was_open = self.find_bar.is_open();
+        self.find_bar.set_open(true);
+        if !was_open {
+            self.relayout();
+        }
+        self.find_bar.focus(true);
+        self.apply_find_hits(true);
+    }
+
+    pub fn dismiss_find(&mut self) {
+        if !self.find_bar.is_open() {
+            return;
+        }
+        self.find_bar.set_open(false);
+        self.clear_preview_selection();
+        self.relayout();
+        self.focus_terminal_pane();
+    }
+
+    fn find_query_changed(ptr: usize) {
+        if ptr == 0 {
+            return;
+        }
+        let this = unsafe { &mut *(ptr as *mut Self) };
+        this.apply_find_hits(true);
+    }
+
+    fn find_go_next(ptr: usize) {
+        if ptr == 0 {
+            return;
+        }
+        let this = unsafe { &mut *(ptr as *mut Self) };
+        this.find_step(1);
+    }
+
+    fn find_go_prev(ptr: usize) {
+        if ptr == 0 {
+            return;
+        }
+        let this = unsafe { &mut *(ptr as *mut Self) };
+        this.find_step(-1);
+    }
+
+    fn find_dismiss_from_field(ptr: usize) {
+        if ptr == 0 {
+            return;
+        }
+        let this = unsafe { &mut *(ptr as *mut Self) };
+        this.dismiss_find();
+    }
+
+    fn find_step(&mut self, delta: isize) {
+        if !self.find_bar.is_open() || self.open_previews.is_empty() {
+            return;
+        }
+        let Some((start, end)) = self.find_bar.step(delta) else {
+            self.clear_preview_selection();
+            return;
+        };
+        self.reveal_find_span(start, end);
+    }
+
+    fn apply_find_hits(&self, reset: bool) {
+        if !self.find_bar.is_open() {
+            return;
+        }
+        let query = self.find_bar.query();
+        let text = self.preview.string().to_string();
+        let hits = editor_find::find_case_insensitive(&text, &query);
+        let idx = self.find_bar.store_hits(&query, hits.clone(), reset);
+        if let Some(i) = idx {
+            if let Some(&(start, end)) = hits.get(i) {
+                self.reveal_find_span(start, end);
+                return;
+            }
+        }
+        self.clear_preview_selection();
+    }
+
+    fn reveal_find_span(&self, byte_start: usize, byte_end: usize) {
+        let text = self.preview.string().to_string();
+        let (loc, len) = editor_find::utf16_span(&text, byte_start, byte_end);
+        if len == 0 {
+            return;
+        }
+        let range = NSRange::new(loc, len);
+        let keep_find = self.find_bar.is_field_editing();
+        self.preview.setSelectedRange(range);
+        self.preview.scrollRangeToVisible(range);
+        self.preview.showFindIndicatorForRange(range);
+        if keep_find && !self.find_bar.is_field_editing() {
+            self.find_bar.focus(false);
+        }
+    }
+
+    fn clear_preview_selection(&self) {
+        self.preview.setSelectedRange(NSRange::new(0, 0));
+    }
+
     /// Forward KeyDown|KeyUp|FlagsChanged to the active TermView while Terminal is front.
     ///
     /// Always consume while a host is armed. Passing through when preview/outline
@@ -1480,6 +1619,9 @@ impl TerminalController {
             return false;
         };
         if !window.isKeyWindow() {
+            return false;
+        }
+        if self.find_bar.is_field_editing() {
             return false;
         }
         let ev_ty = event.r#type();
@@ -1761,10 +1903,17 @@ impl TerminalController {
     }
 
     fn clear_preview_tabs(&mut self) {
+        let find_was_open = self.find_bar.is_open();
         self.open_previews.clear();
         self.selected_rel = None;
         preview_text::set_plain_preview(&self.preview, "");
         Self::clear_subviews(&self.preview_tab_doc);
+        if find_was_open {
+            self.find_bar.set_open(false);
+            self.clear_preview_selection();
+            self.focus_terminal_pane();
+            self.relayout();
+        }
     }
 
     fn sync_preview_session(&self) {
@@ -2014,6 +2163,9 @@ impl TerminalController {
                 preview_text::set_plain_preview(&self.preview, &format!("Error: {err}"))
             }
         }
+        if self.find_bar.is_open() {
+            self.apply_find_hits(true);
+        }
     }
 
     /// Plain string currently shown in the Terminal preview (includes `N │` gutter).
@@ -2118,6 +2270,19 @@ impl TerminalController {
         else {
             return;
         };
+        self.copy_rel_text(&rel, absolute);
+    }
+
+    /// Preview-tab menu: the tab under the pointer (already focused), not the outline click.
+    pub fn copy_preview_tab_path(&self, absolute: bool) {
+        let Some(rel) = self.selected_rel.clone() else {
+            return;
+        };
+        self.copy_rel_text(&rel, absolute);
+    }
+
+    fn copy_rel_text(&self, rel: &str, absolute: bool) {
+        let rel = rel.replace('\\', "/");
         let text = if absolute {
             let Some(root) = self.state.workspace_cwd.lock().clone() else {
                 return;
@@ -2137,6 +2302,17 @@ impl TerminalController {
         else {
             return;
         };
+        self.reveal_rel(&rel);
+    }
+
+    pub fn reveal_preview_tab(&self) {
+        let Some(rel) = self.selected_rel.clone() else {
+            return;
+        };
+        self.reveal_rel(&rel);
+    }
+
+    fn reveal_rel(&self, rel: &str) {
         let Some(root) = self.state.workspace_cwd.lock().clone() else {
             return;
         };
@@ -2144,6 +2320,14 @@ impl TerminalController {
         let _ = std::process::Command::new("open")
             .args(["-R", &path.display().to_string()])
             .status();
+    }
+
+    /// Same file inject as the explorer: a spaced relative path, not a line ref.
+    pub fn add_preview_tab_to_terminal(&self) {
+        let Some(rel) = self.selected_rel.clone() else {
+            return;
+        };
+        self.inject_to_focused(&format!(" {rel} "));
     }
 
     pub fn tree_add_to_terminal(&self) {
