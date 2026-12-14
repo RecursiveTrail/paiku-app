@@ -1599,15 +1599,30 @@ impl TerminalController {
         }
         let range = NSRange::new(loc, len);
         let keep_find = self.find_bar.is_field_editing();
-        self.preview.setSelectedRange(range);
-        self.preview.scrollRangeToVisible(range);
-        self.preview.showFindIndicatorForRange(range);
+        // Markdown tables (`NSTextTable`) crash AppKit when selection + find
+        // indicator redraw (`drawBackgroundForBlock`). Use temporary attrs.
+        let md = self
+            .selected_rel
+            .as_deref()
+            .map(editor_find::uses_temporary_find_highlight)
+            .unwrap_or(false);
+        if md {
+            editor_find::apply_temporary_find_highlight(&self.preview, range);
+            self.preview.setSelectedRange(NSRange::new(0, 0));
+            self.preview.scrollRangeToVisible(range);
+        } else {
+            editor_find::clear_temporary_find_highlight(&self.preview);
+            self.preview.setSelectedRange(range);
+            self.preview.scrollRangeToVisible(range);
+            self.preview.showFindIndicatorForRange(range);
+        }
         if keep_find && !self.find_bar.is_field_editing() {
             self.find_bar.focus(false);
         }
     }
 
     fn clear_preview_selection(&self) {
+        editor_find::clear_temporary_find_highlight(&self.preview);
         self.preview.setSelectedRange(NSRange::new(0, 0));
     }
 
@@ -1954,6 +1969,15 @@ impl TerminalController {
 
     /// Open path in preview tabs (no duplicate); focus existing tab if already open.
     pub fn open_or_focus_preview(&mut self, relative: &str) {
+        self.open_or_focus_preview_match(relative, 0, "");
+    }
+
+    /// Open/focus a preview and best-effort reveal a content-search match.
+    ///
+    /// `line` is 1-based from the file (0 = no line hint). `query` is used to
+    /// find a span in the painted preview text; Markdown uses the temporary
+    /// highlight path (no selection/`showFindIndicator` crash class).
+    pub fn open_or_focus_preview_match(&mut self, relative: &str, line: usize, query: &str) {
         let rel = relative.replace('\\', "/");
         if let Some(idx) = self.open_previews.iter().position(|p| p == &rel) {
             self.selected_rel = Some(rel.clone());
@@ -1968,10 +1992,68 @@ impl TerminalController {
         self.rebuild_preview_tabs();
         self.sync_preview_session();
         self.relayout();
+        if !query.trim().is_empty() || line > 0 {
+            self.reveal_content_search_match(&rel, line, query);
+        }
         // FR1: preview is read-only — keep keyboard on the terminal host so typing
         // after tree/⌘P open still reaches Ghostty/TermView (outline would otherwise
         // remain firstResponder and swallow keys).
         self.focus_terminal_pane();
+    }
+
+    /// Best-effort scroll/highlight after content search open (FR-B4).
+    fn reveal_content_search_match(&self, relative: &str, line: usize, query: &str) {
+        let text = self.preview.string().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let q = query.trim();
+        let hit = if !q.is_empty() {
+            let hits = editor_find::find_case_insensitive(&text, q);
+            if hits.is_empty() {
+                None
+            } else if line == 0 {
+                hits.first().copied()
+            } else {
+                // Prefer a hit whose start falls on/near the 1-based source line
+                // by counting newlines in the painted text (gutter lines ≈ source).
+                let mut best = hits[0];
+                let mut best_dist = usize::MAX;
+                for &(start, end) in &hits {
+                    let painted_line = text[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+                    let dist = painted_line.abs_diff(line);
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best = (start, end);
+                    }
+                }
+                Some(best)
+            }
+        } else if line > 0 {
+            // No query: scroll to the painted line start.
+            let mut start = 0usize;
+            for (i, _) in text.lines().enumerate() {
+                if i + 1 == line {
+                    let end = start
+                        + text[start..]
+                            .find('\n')
+                            .unwrap_or(text.len().saturating_sub(start));
+                    return self.reveal_find_span(start, end.max(start + 1).min(text.len()));
+                }
+                start += text[start..].find('\n').map(|n| n + 1).unwrap_or(0);
+                if start >= text.len() {
+                    break;
+                }
+            }
+            None
+        } else {
+            None
+        };
+        if let Some((start, end)) = hit {
+            // Route through the same MD-safe path as ⌘F.
+            let _ = relative;
+            self.reveal_find_span(start, end);
+        }
     }
 
     /// Ordered open preview paths (dev/QA evidence).

@@ -36,9 +36,9 @@ pub(crate) fn picker_launch_cwd(entry_cwd: &str, workspace: Option<&Path>, home:
     }
 }
 
-/// Tab title for a resumed session: `Claude · <title>` (short; pills clamp width anyway).
+/// Tab title for a resumed session (short; pills clamp width anyway).
 pub(crate) fn picker_tab_title(entry: &PickerEntry) -> String {
-    agent_sessions::truncate_chars(&format!("Claude · {}", entry.title), 26)
+    agent_sessions::truncate_chars(&entry.title, 26)
 }
 
 fn launch_log(line: &str) {
@@ -84,7 +84,9 @@ impl AppDelegate {
                 let app = unsafe { &*(this as *const AppDelegate) };
                 if let Some(sp) = app.ivars().session_picker.borrow().as_ref() {
                     sp.set_entries(gen, entries, installed);
-                    sp.set_subtitle(&format!("Claude sessions started in Paiku · loaded in {ms} ms"));
+                    sp.set_subtitle(&format!(
+                        "Previous sessions started in Paiku · loaded in {ms} ms"
+                    ));
                 }
             });
         });
@@ -348,7 +350,7 @@ fn session_picker_smoke_step(this: usize, step: u32, tries: u32) {
             drop(sp_slot);
             let hist_ok = r.len() == 1
                 && r[0].session_id == SID_HIST
-                && r[0].source.label() == Some("From Claude history");
+                && r[0].source.label() == Some("From agent history");
             plog(format!(
                 "fr3_history_rows ok={hist_ok} rows={} row0_title={:?} meta={:?}",
                 r.len(),

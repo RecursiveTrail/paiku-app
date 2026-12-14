@@ -7,7 +7,7 @@ use crate::ui::pack_chooser::{
     PackChooserController, PACK_RESP_CANCEL, PACK_RESP_CHOOSE_EXISTING, PACK_RESP_USE_SUGGESTED,
 };
 use crate::ui::prefs::PrefsController;
-use crate::ui::quick_open::QuickOpenController;
+use crate::ui::quick_open::{QuickOpenController, QuickOpenSelection};
 use crate::ui::session_picker::SessionPickerController;
 use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
@@ -245,22 +245,16 @@ define_class!(
 
         #[unsafe(method(quickOpenConfirm:))]
         fn quick_open_confirm(&self, _sender: Option<&AnyObject>) {
-            let path = self
+            let sel = self
                 .ivars()
                 .quick_open
                 .borrow()
                 .as_ref()
                 .and_then(|qo| qo.confirm_and_take());
-            let Some(path) = path else {
+            let Some(sel) = sel else {
                 return;
             };
-            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                if let Some(t) = slot.as_mut() {
-                    t.open_or_focus_preview(&path);
-                }
-            }
-            // Prefer Terminal surface after open.
-            self.show_route(Route::Terminal);
+            self.apply_quick_open_selection(sel);
         }
 
         #[unsafe(method(quickOpenCancel:))]
@@ -279,21 +273,16 @@ define_class!(
             if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
                 qo.pick_row(tag);
             }
-            let path = self
+            let sel = self
                 .ivars()
                 .quick_open
                 .borrow()
                 .as_ref()
                 .and_then(|qo| qo.confirm_and_take());
-            let Some(path) = path else {
+            let Some(sel) = sel else {
                 return;
             };
-            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                if let Some(t) = slot.as_mut() {
-                    t.open_or_focus_preview(&path);
-                }
-            }
-            self.show_route(Route::Terminal);
+            self.apply_quick_open_selection(sel);
         }
 
         #[unsafe(method(installAgentHooks:))]
@@ -367,7 +356,7 @@ define_class!(
                 sp.set_capture_installed(installed);
                 match &result {
                     Ok(_) => sp.set_subtitle(
-                        "Claude session capture is on. New `claude` sessions in Paiku tabs will appear here.",
+                        "Session capture is on. New agent sessions in Paiku tabs will appear here.",
                     ),
                     Err(err) => sp.set_subtitle(&format!("Could not enable capture: {err}")),
                 }
@@ -441,7 +430,7 @@ define_class!(
                 // Never hold RefMut across layout (RefCell panic = crash).
                 let applied = if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
                     if let Some(term) = slot.as_mut() {
-                        term.set_workspace(path);
+                        term.set_workspace(path.clone());
                         true
                     } else {
                         false
@@ -453,6 +442,7 @@ define_class!(
                     show_alert("Workspace", "Could not apply folder (UI busy). Try again.");
                     return;
                 }
+                this.sync_quick_open_workspace(Some(path.as_path()));
                 // Stay on Terminal — do not re-enter show_route (layout thrash / ANR).
                 if let Some(nav) = this.ivars().nav.borrow().as_ref() {
                     rebuild_nav_highlight(
@@ -471,6 +461,7 @@ define_class!(
                     term.clear_workspace();
                 }
             }
+            self.sync_quick_open_workspace(None);
             if let Some(nav) = self.ivars().nav.borrow().as_ref() {
                 rebuild_nav_highlight(
                     nav,
@@ -503,6 +494,15 @@ define_class!(
                 if let Some(term) = slot.as_mut() {
                     term.reload_tree();
                 }
+            }
+            let cwd = self
+                .ivars()
+                .state
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.workspace_cwd.lock().clone());
+            if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+                qo.invalidate_and_refresh(cwd.as_deref());
             }
         }
         #[unsafe(method(shelvesCollapse:))]
@@ -988,10 +988,38 @@ define_class!(
             }
             self.focus_terminal_if_active();
         }
+        #[unsafe(method(prefsResetDefaults:))]
+        fn prefs_reset_defaults(&self, _sender: Option<&AnyObject>) {
+            // FR10: reset form only; Save still required to persist.
+            if let Some(panel) = self.ivars().prefs.borrow().as_ref() {
+                panel.reset_to_defaults();
+            }
+        }
     }
 );
 
 impl AppDelegate {
+    fn apply_quick_open_selection(&self, sel: QuickOpenSelection) {
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                match sel {
+                    QuickOpenSelection::Path(path) => t.open_or_focus_preview(&path),
+                    QuickOpenSelection::Content { path, line, query } => {
+                        t.open_or_focus_preview_match(&path, line, &query);
+                    }
+                }
+            }
+        }
+        self.show_route(Route::Terminal);
+    }
+
+    /// Invalidate / prefetch the ⌘P path index when the Terminal folder changes.
+    fn sync_quick_open_workspace(&self, cwd: Option<&std::path::Path>) {
+        if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+            qo.notify_workspace(cwd);
+        }
+    }
+
     fn bootstrap(&self) {
         self.ivars().bootstrapping.set(true);
         let mtm = MainThreadMarker::from(self);
@@ -1214,6 +1242,12 @@ impl AppDelegate {
             if let Some(sp) = self.ivars().session_picker.borrow().as_ref() {
                 sp.wire_actions(target);
             }
+        }
+
+        // Warm ⌘P path index off the main thread when a Terminal folder is already set.
+        {
+            let ws = state.workspace_cwd.lock().clone();
+            self.sync_quick_open_workspace(ws.as_deref());
         }
 
         // Auto-link pack skills into Claude/Cursor/Agents dirs off the UI hot path when pack bound.
@@ -4204,7 +4238,7 @@ for w in info {{
         // Drop terminal borrow before show_route (layout + nav rebuild).
         let applied = if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
             if let Some(term) = slot.as_mut() {
-                term.set_workspace(path);
+                term.set_workspace(path.clone());
                 true
             } else {
                 false
@@ -4216,6 +4250,7 @@ for w in info {{
             show_alert("Workspace", "Could not apply folder (UI busy). Try again.");
             return;
         }
+        self.sync_quick_open_workspace(Some(path.as_path()));
         // Land on Terminal so header + tree reflect immediately (no extra Terminal click).
         self.show_route(Route::Terminal);
     }
@@ -4271,6 +4306,7 @@ for w in info {{
         };
         term.clear_workspace();
         drop(slot);
+        self.sync_quick_open_workspace(None);
         self.prompt_missing_terminal_folder(missing);
     }
 

@@ -4,6 +4,25 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.31] - 2026-12-14
+
+### Added
+
+- Go to File (⌘P) can search file **contents** in the Open Terminal Folder (plain substring, min 3 characters, capped results) as well as paths. Opens hits in the editor preview.
+- Preferences **Reset defaults** resets the form to product defaults; Save still persists.
+- Preferences and Restore Previous Session panels follow the new modal layout (Appearance rows with theme + font size; Agents & Security; session list with count badge and Restore Session).
+
+### Changed
+
+- Go to File keeps a **warm path index** for the Open Terminal Folder so opening the panel does not wait on a full disk walk on the main thread. Index refreshes in the background / on folder change.
+- Go to File, Restore Previous Session, and Preferences chrome match the denser modal design (headers, search rows, footers). User-facing copy in those panels is agent-agnostic (no single-vendor product names).
+
+### Fixed
+
+- Markdown editor find (⌘F) no longer crashes when stepping Next/Previous on previews that use `NSTextTable` (tables). Matches use a temporary layout-manager highlight instead of selection + find indicator on table cells.
+
+Pack format: **unchanged**.
+
 ## [0.4.30] - 2026-12-14
 
 ### Added

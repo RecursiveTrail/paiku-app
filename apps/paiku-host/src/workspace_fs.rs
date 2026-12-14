@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
 const SKIP_DIR_NAMES: &[&str] = &[
@@ -31,6 +32,14 @@ const SKIP_FILE_NAMES: &[&str] = &[".DS_Store", "Thumbs.db"];
 pub const QUICK_OPEN_INDEX_CAP: usize = 2000;
 /// Cap for Quick Open visible matches (FR2).
 pub const QUICK_OPEN_SHOW_CAP: usize = 50;
+/// Refresh warm path index when older than this (off the open critical path).
+pub const QUICK_OPEN_INDEX_MAX_AGE: Duration = Duration::from_secs(30);
+/// Content search: minimum trimmed query length before a scan runs.
+pub const CONTENT_SEARCH_MIN_CHARS: usize = 3;
+/// Content search: max hits returned (stop early).
+pub const CONTENT_SEARCH_MAX_HITS: usize = 50;
+/// Content search: skip files larger than this (1 MiB).
+pub const CONTENT_SEARCH_MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Whether a directory name should be skipped while walking a workspace.
 pub fn should_skip_dir_name(name: &str) -> bool {
@@ -200,11 +209,101 @@ pub fn reveal_command(path: &Path) -> Result<(String, Vec<String>), String> {
     Err("reveal not supported on this OS".into())
 }
 
+/// In-memory path list for the current Open Terminal Folder (warm ⌘P index).
+#[derive(Debug, Clone, Default)]
+pub struct QuickOpenPathIndex {
+    root: Option<PathBuf>,
+    paths: Vec<String>,
+    built_at: Option<Instant>,
+}
+
+impl QuickOpenPathIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.root = None;
+        self.paths.clear();
+        self.built_at = None;
+    }
+
+    /// Replace the cached index for `root`.
+    pub fn set(&mut self, root: PathBuf, paths: Vec<String>) {
+        self.root = Some(root);
+        self.paths = paths;
+        self.built_at = Some(Instant::now());
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// True when this cache holds paths for the same workspace root.
+    pub fn matches_root(&self, root: &Path) -> bool {
+        self.root.as_ref().is_some_and(|r| roots_equal(r, root))
+    }
+
+    /// Warm paths for `root` when the cache matches and is non-empty.
+    pub fn warm_paths(&self, root: &Path) -> Option<&[String]> {
+        if self.matches_root(root) && !self.paths.is_empty() {
+            Some(&self.paths)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_stale(&self, max_age: Duration) -> bool {
+        match self.built_at {
+            Some(t) => t.elapsed() > max_age,
+            None => true,
+        }
+    }
+
+    /// Drop the cache when the workspace root changes (Open / Clear).
+    pub fn invalidate_for_root_change(&mut self, new_root: Option<&Path>) {
+        match (self.root.as_deref(), new_root) {
+            (Some(old), Some(new)) if roots_equal(old, new) => {}
+            (None, None) => {}
+            _ => self.clear(),
+        }
+    }
+}
+
+fn roots_equal(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// One content-search hit (plain case-insensitive substring).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentHit {
+    /// Path relative to the workspace root (`/` separators).
+    pub path: String,
+    /// 1-based line number in the file.
+    pub line: usize,
+    /// Trimmed line text (capped for UI).
+    pub preview: String,
+}
+
 /// Recursively index file paths under `root` for Quick Open.
 ///
 /// Skips ignored dirs/files, unreadable directories, and caps at `max`
 /// (`QUICK_OPEN_INDEX_CAP` by default). Relative paths use `/` separators.
-/// Callers typically re-index when the Quick Open panel opens (FR2).
+/// Prefer a warm [`QuickOpenPathIndex`] on ⌘P open; rebuild off the main thread.
 pub fn index_workspace_files(root: &Path, max: usize) -> Vec<String> {
     let mut out = Vec::new();
     if max == 0 {
@@ -321,6 +420,78 @@ fn fuzzy_subsequence(hay: &str, needle: &str) -> bool {
         }
     }
     true
+}
+
+/// Plain case-insensitive substring search under the Open Terminal Folder.
+///
+/// Same ignore / symlink rules as [`index_workspace_files`]. Skips binaries and
+/// files larger than `max_file_bytes`. Returns at most `max_hits` (stop early).
+/// A trimmed query shorter than [`CONTENT_SEARCH_MIN_CHARS`] returns nothing
+/// without walking the tree.
+pub fn search_workspace_contents(
+    root: &Path,
+    query: &str,
+    max_hits: usize,
+    max_file_bytes: u64,
+) -> Vec<ContentHit> {
+    let q = query.trim();
+    if q.chars().count() < CONTENT_SEARCH_MIN_CHARS || max_hits == 0 {
+        return Vec::new();
+    }
+    let q_lower = q.to_lowercase();
+    let paths = index_workspace_files(root, QUICK_OPEN_INDEX_CAP);
+    let Ok(root_canon) = root.canonicalize() else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    for rel in paths {
+        if hits.len() >= max_hits {
+            break;
+        }
+        let abs = root_canon.join(Path::new(&rel));
+        let Ok(meta) = fs::metadata(&abs) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > max_file_bytes {
+            continue;
+        }
+        let Ok(mut file) = fs::File::open(&abs) else {
+            continue;
+        };
+        let mut buf = Vec::with_capacity(meta.len().min(max_file_bytes) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        if buf.iter().any(|&b| b == 0) {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(buf) else {
+            continue;
+        };
+        for (i, line) in text.lines().enumerate() {
+            if hits.len() >= max_hits {
+                break;
+            }
+            if line.to_lowercase().contains(&q_lower) {
+                hits.push(ContentHit {
+                    path: rel.clone(),
+                    line: i + 1,
+                    preview: truncate_preview(line.trim(), 120),
+                });
+            }
+        }
+    }
+    hits
+}
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 pub fn read_file(root: &Path, relative: &str) -> Result<FileContent, String> {
@@ -539,5 +710,86 @@ mod tests {
             .map(|e| e.path)
             .collect();
         assert_eq!(kept, vec!["preferences", "skills", "manifest.json"]);
+    }
+
+    #[test]
+    fn path_index_warm_reuse_and_invalidate_on_root_change() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        fs::write(a.path().join("a.rs"), "fn a() {}\n").unwrap();
+        fs::write(b.path().join("b.rs"), "fn b() {}\n").unwrap();
+
+        let mut idx = QuickOpenPathIndex::new();
+        assert!(idx.warm_paths(a.path()).is_none());
+        let paths = index_workspace_files(a.path(), QUICK_OPEN_INDEX_CAP);
+        idx.set(a.path().to_path_buf(), paths.clone());
+        assert_eq!(idx.warm_paths(a.path()), Some(paths.as_slice()));
+        assert!(!idx.is_stale(QUICK_OPEN_INDEX_MAX_AGE));
+        assert!(idx.warm_paths(b.path()).is_none());
+
+        idx.invalidate_for_root_change(Some(b.path()));
+        assert!(idx.warm_paths(a.path()).is_none());
+        assert!(idx.is_empty());
+
+        idx.set(b.path().to_path_buf(), vec!["b.rs".into()]);
+        idx.invalidate_for_root_change(None);
+        assert!(idx.is_empty());
+    }
+
+    #[test]
+    fn content_search_min_chars_caps_and_skips_binary_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(
+            dir.path().join("src").join("one.rs"),
+            "fn alpha() {}\nfn beta() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("src").join("two.rs"),
+            "// ALPHA marker\nfn other() {}\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("bin.dat"), b"alpha\0nope").unwrap();
+        // Oversized text file — skip (cap 1 MiB in the call below uses a tiny test cap).
+        let big = "x".repeat(64);
+        fs::write(dir.path().join("big.txt"), format!("alpha {big}")).unwrap();
+        fs::create_dir(dir.path().join("node_modules")).unwrap();
+        fs::write(dir.path().join("node_modules").join("pkg.js"), "alpha").unwrap();
+
+        assert!(
+            search_workspace_contents(dir.path(), "al", CONTENT_SEARCH_MAX_HITS, 32).is_empty(),
+            "short query must not scan"
+        );
+        assert!(
+            search_workspace_contents(dir.path(), "  ab  ", CONTENT_SEARCH_MAX_HITS, 32).is_empty(),
+            "trimmed short query must not scan"
+        );
+
+        let hits = search_workspace_contents(dir.path(), "alpha", CONTENT_SEARCH_MAX_HITS, 32);
+        assert!(
+            hits.iter().any(|h| h.path == "src/one.rs" && h.line == 1),
+            "expected src/one.rs:1, got {hits:?}"
+        );
+        assert!(
+            hits.iter().any(|h| h.path == "src/two.rs"),
+            "expected case-insensitive hit in two.rs, got {hits:?}"
+        );
+        assert!(
+            !hits.iter().any(|h| h.path.contains("node_modules")),
+            "must skip ignore dirs"
+        );
+        assert!(
+            !hits.iter().any(|h| h.path == "bin.dat"),
+            "must skip binaries"
+        );
+        assert!(
+            !hits.iter().any(|h| h.path == "big.txt"),
+            "must skip oversized files, got {hits:?}"
+        );
+
+        let capped =
+            search_workspace_contents(dir.path(), "alpha", 1, CONTENT_SEARCH_MAX_FILE_BYTES);
+        assert_eq!(capped.len(), 1, "max_hits must stop early");
     }
 }

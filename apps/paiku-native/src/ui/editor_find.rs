@@ -426,6 +426,60 @@ pub fn step_index(len: usize, current: usize, delta: isize) -> usize {
     (base + delta).rem_euclid(n) as usize
 }
 
+/// Markdown previews use `NSTextTable`; selection + `showFindIndicatorForRange`
+/// crashes AppKit in `drawBackgroundForBlock`. Those paths use temporary
+/// layout-manager attributes instead (see `reveal_find_span`).
+pub fn uses_temporary_find_highlight(path: &str) -> bool {
+    crate::ui::preview_text::is_markdown_path(path)
+}
+
+/// Soft find yellow (~system find indicator) for temporary background highlight.
+pub fn find_highlight_color() -> objc2::rc::Retained<objc2_app_kit::NSColor> {
+    unsafe {
+        objc2_app_kit::NSColor::colorWithCalibratedRed_green_blue_alpha(1.0, 0.86, 0.28, 0.55)
+    }
+}
+
+/// Drop any previous temporary find background on the preview.
+pub fn clear_temporary_find_highlight(tv: &NSTextView) {
+    let len = tv.string().length();
+    if len == 0 {
+        return;
+    }
+    unsafe {
+        let Some(lm) = tv.layoutManager() else {
+            return;
+        };
+        lm.removeTemporaryAttribute_forCharacterRange(
+            objc2_app_kit::NSBackgroundColorAttributeName,
+            objc2_foundation::NSRange::new(0, len),
+        );
+    }
+}
+
+/// Highlight `range` via layout-manager temporary attributes (no selection /
+/// find-indicator). Safe across `NSTextTable` cells.
+pub fn apply_temporary_find_highlight(tv: &NSTextView, range: objc2_foundation::NSRange) {
+    if range.length == 0 {
+        return;
+    }
+    clear_temporary_find_highlight(tv);
+    let color = find_highlight_color();
+    unsafe {
+        let Some(lm) = tv.layoutManager() else {
+            return;
+        };
+        let value: &AnyObject =
+            &*(objc2::rc::Retained::as_ptr(&color) as *const objc2_app_kit::NSColor
+                as *const AnyObject);
+        lm.addTemporaryAttribute_value_forCharacterRange(
+            objc2_app_kit::NSBackgroundColorAttributeName,
+            value,
+            range,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +507,63 @@ mod tests {
         assert_eq!(len, "héllo".encode_utf16().count());
         assert_eq!(loc, text[..hits[1].0].encode_utf16().count());
         assert_eq!(&text[hits[1].0..hits[1].1].to_lowercase(), "héllo");
+    }
+
+    #[test]
+    fn markdown_paths_use_temporary_find_highlight() {
+        assert!(uses_temporary_find_highlight("notes/table.md"));
+        assert!(uses_temporary_find_highlight("x.MARKDOWN"));
+        assert!(uses_temporary_find_highlight("doc.mdx"));
+        assert!(!uses_temporary_find_highlight("src/main.rs"));
+        assert!(!uses_temporary_find_highlight("README.txt"));
+    }
+
+    #[test]
+    fn temporary_find_highlight_survives_repeated_next_on_table_md() {
+        use crate::ui::preview_text::set_text_file_preview;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSScrollView;
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        // Offscreen text view (same pattern as preview_text tests).
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 480.0));
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+        let tv = unsafe {
+            let t = NSTextView::alloc(mtm);
+            let t: Retained<NSTextView> = msg_send![t, initWithFrame: frame];
+            t
+        };
+        scroll.setDocumentView(Some(&*tv));
+
+        let md = "\
+# Find crash fixture
+
+| Col | Note |
+| --- | --- |
+| alpha | first hit alpha |
+| beta | second hit alpha |
+
+Plain alpha outside the table.
+";
+        set_text_file_preview(&tv, "notes/find-table.md", md);
+        let text = tv.string().to_string();
+        let hits = find_case_insensitive(&text, "alpha");
+        assert!(
+            hits.len() >= 2,
+            "expected ≥2 alpha hits in painted MD, got {} in {text:?}",
+            hits.len()
+        );
+        // Reproduce the 0.4.29 crash recipe: reveal first, then second, then first again.
+        for &(start, end) in hits.iter().chain(hits.first()) {
+            let (loc, len) = utf16_span(&text, start, end);
+            assert!(len > 0);
+            apply_temporary_find_highlight(&tv, objc2_foundation::NSRange::new(loc, len));
+            unsafe {
+                tv.setSelectedRange(objc2_foundation::NSRange::new(0, 0));
+                tv.scrollRangeToVisible(objc2_foundation::NSRange::new(loc, len));
+            }
+        }
+        clear_temporary_find_highlight(&tv);
     }
 }

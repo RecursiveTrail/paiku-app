@@ -1,6 +1,6 @@
 [package]
 name = "paiku-native"
-version = "0.4.30"
+version = "0.4.31"
 edition = "2021"
 description = "Paiku native macOS app (Rust + AppKit, no Tauri/WKWebView)"
 publish = false
@@ -71,6 +71,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSTextField",
     "NSTextFieldCell",
     "NSTextInputClient",
+    "NSLayoutManager",
     "NSTextStorage",
     "NSTextTable",
     "NSTextView",

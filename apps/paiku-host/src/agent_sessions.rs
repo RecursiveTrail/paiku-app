@@ -4,7 +4,7 @@
 //!   written by the Claude `SessionStart` hook script (`agent_hooks`, only inside Paiku tabs)
 //!   and by [`upsert_session_at`]. Upsert by `sessionId`, newest 200 kept, atomic tmp+rename.
 //! - Fallback: when the registry is empty, recent transcripts under
-//!   `~/.claude/projects/<slug(workspace)>/*.jsonl` ("From Claude history").
+//!   `~/.claude/projects/<slug(workspace)>/*.jsonl` ("From agent history").
 //! - Titles/descriptions come from bounded transcript reads (head/tail 256 KiB).
 //!
 //! Paiku never writes under `~/.claude/projects`.
@@ -25,7 +25,7 @@ pub const HISTORY_FALLBACK_LIMIT: usize = 20;
 pub const TRANSCRIPT_WINDOW: u64 = 256 * 1024;
 pub const TITLE_MAX_CHARS: usize = 60;
 pub const DESCRIPTION_MAX_CHARS: usize = 140;
-pub const HISTORY_SOURCE_LABEL: &str = "From Claude history";
+pub const HISTORY_SOURCE_LABEL: &str = "From agent history";
 
 /// One registry row (camelCase on disk; matches the hook script's writer).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,7 +415,7 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     out
 }
 
-/// FR4: last `ai-title` → last `summary` → first prompt (~60 chars) → `Claude session <id8>`.
+/// FR4: last `ai-title` → last `summary` → first prompt (~60 chars) → `Session <id8>`.
 pub fn title_for(info: &TranscriptInfo, session_id: &str) -> String {
     if let Some(t) = info.ai_title.as_ref().or(info.summary.as_ref()) {
         return truncate_chars(t, TITLE_MAX_CHARS);
@@ -428,7 +428,7 @@ pub fn title_for(info: &TranscriptInfo, session_id: &str) -> String {
 
 pub fn fallback_title(session_id: &str) -> String {
     let short: String = session_id.chars().take(8).collect();
-    format!("Claude session {short}")
+    format!("Session {short}")
 }
 
 /// FR5: first real prompt, whitespace-collapsed, ~140 chars; else the first slash-command
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(info, TranscriptInfo::default());
         assert_eq!(
             title_for(&info, "44444444-aaaa-4bbb-8ccc-000000000004"),
-            "Claude session 44444444"
+            "Session 44444444"
         );
         assert_eq!(description_for(&info), "");
     }
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(rows[1].transcript_path, Some(claude_transcript_path(h, "/ws/a", "s-old")));
 
         assert!(rows[2].transcript_missing);
-        assert_eq!(rows[2].title, "Claude session s-gone");
+        assert_eq!(rows[2].title, "Session s-gone");
         assert!(rows[2].resume_command().is_some(), "missing transcript stays launchable");
     }
 
