@@ -4,12 +4,17 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.33] - 2026-12-14
+
+### Changed
+
+- Landing pill is “A lightweight terminal with a file tree, built for agents”; the previous headline stays as the H1.
+
 ## [0.4.32] - 2026-12-14
 
 ### Changed
 
-- Landing hero: “A lightweight Mac terminal with a file tree, built for agents”; pill is “Native macOS · Stays on your Mac”.
-- Restore Previous Session lists at most the **10** newest sessions (on-disk registry can still keep up to 200).
+- Landing hero copy refresh; Restore Previous Session lists at most the **10** newest sessions (on-disk registry can still keep up to 200).
 - Preferences panel height tightened so Appearance sits under the header without a large empty band.
 
 Pack format: **unchanged**.
