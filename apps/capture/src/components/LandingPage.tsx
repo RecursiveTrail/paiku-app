@@ -34,7 +34,7 @@ const SHELVES = [
   {
     id: "ai-collaboration",
     icon: "hub",
-    desc: "Defines boundaries and collaboration norms for Claude Code, Cursor, and terminal agents working in your repositories.",
+    desc: "Defines boundaries and collaboration norms for the agents working in your repositories.",
     files: "guardrails.md · test-policy.md · handoff-format.md",
   },
   {
@@ -140,107 +140,39 @@ const MCP_CURSOR_JSON = `{
 const MCP_BLURB =
   "Optional add-on. Agents can already read and write shelves and skills as files in your pack. MCP adds search and structured tools; Capture still syncs over localhost when Paiku is running.";
 
-const AGENTS = [
+const HOW_FLOW = [
   {
-    id: "claude",
-    label: "Claude Code",
-    icon: "smart_toy",
-    from: "~/.claude/skills/p-dev",
-    to: "~/Paiku/skills/p-dev",
+    title: "Open a folder",
+    body: "Paiku shows the file tree, a preview, and a terminal in one window.",
   },
   {
-    id: "cursor",
-    label: "Cursor",
-    icon: "code",
-    from: "~/.cursor/skills/p-dev",
-    to: "~/Paiku/skills/p-dev",
+    title: "Work beside your files",
+    body: "Preview Markdown and code while the shell stays next to the tree.",
   },
   {
-    id: "other",
-    label: "Codex",
-    icon: "terminal",
-    from: "~/.agents/skills/p-dev",
-    to: "~/Paiku/skills/p-dev",
+    title: "Run your agents",
+    body: "Claude Code, Cursor, Codex—or any CLI—run in the terminal on that folder.",
+  },
+  {
+    title: "Remember what sticks",
+    body: "Durable notes land in shelves. Ask an agent to follow p-helper when you want that on purpose.",
   },
 ] as const;
 
 function ReadmePreview() {
   return (
     <article className="landingMd">
-      <h1>Paiku</h1>
+      <h1>paiku-app</h1>
       <p>
-        Public page:{" "}
-        <a href="https://recursivetrail.github.io/paiku-app/">
-          https://recursivetrail.github.io/paiku-app/
-        </a>
-        .
+        Local desk for agents. Open this folder, run Claude Code or Cursor in the terminal, keep
+        decisions in shelves.
       </p>
+      <h2>Now</h2>
+      <p>Ship the landing page. Keep the terminal light. Prefer small diffs.</p>
+      <h2>Handoff</h2>
       <p>
-        <strong>Paiku</strong> is a local AI workbench: a desktop app for your personal context
-        pack, plus a terminal, skills, and MCP so agents can read and write that context on your
-        machine.
-      </p>
-      <p>
-        It is not a chat app. Notes live as Markdown shelves on disk (<code>~/Paiku</code> by
-        default). You edit them in Paiku, run CLIs in its terminal, and connect Cursor / Claude
-        Code / similar tools over MCP.
-      </p>
-      <p>
-        This GitHub repository (<code>RecursiveTrail/paiku-app</code>) also contains the shared{" "}
-        <strong>Personal Context OS</strong> pack format, a browser capture app, and a Node MCP
-        server used for plugin-zip workflows.
-      </p>
-      <p>
-        Paiku desktop builds are published for <strong>macOS</strong> (Apple Silicon today),{" "}
-        <strong>Linux</strong> (x86_64 AppImage), and <strong>Windows</strong> (x64). Node.js 20+
-        is only needed if you develop from source or use the capture/plugin path.
-      </p>
-      <hr />
-      <h2>What Paiku is</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Piece</th>
-            <th>Role</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th>Shelves & notes</th>
-            <td>
-              Personal preferences, routines, goals, work context — grouped in folders (shelves),
-              edited as Markdown
-            </td>
-          </tr>
-          <tr>
-            <th>Skills</th>
-            <td>
-              Short agent instructions under <code>&lt;pack&gt;/skills/</code>; optional{" "}
-              <strong>Link to…</strong> symlink into an agent’s skills folder
-            </td>
-          </tr>
-          <tr>
-            <th>Terminal</th>
-            <td>Multi-tab local shell (file tree + preview) so agent CLIs stay next to your context</td>
-          </tr>
-          <tr>
-            <th>MCP</th>
-            <td>
-              Copy a setup prompt (or Cursor JSON) so tools talk to <code>personal-os-mcp</code>{" "}
-              against your pack
-            </td>
-          </tr>
-          <tr>
-            <th>Local sync HTTP</th>
-            <td>
-              Optional: browser capture app syncs notes to Paiku at <code>127.0.0.1:8787</code>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p>
-        Everything stays on your machine. No account. Pack format is version 1 Markdown — see{" "}
-        <code>docs/pack-format.md</code>.
+        Before calling work done, check the requirements. Save durable facts with{" "}
+        <code>p-helper</code>.
       </p>
     </article>
   );
@@ -305,9 +237,7 @@ export function LandingPage({
   const [deskRoute, setDeskRoute] = useState<DeskRoute>("terminal");
   const [openFileId, setOpenFileId] = useState<string | null>(null);
   const [deskCopied, setDeskCopied] = useState<null | "prompt" | "json">(null);
-  const [agentId, setAgentId] = useState<(typeof AGENTS)[number]["id"]>("claude");
   const [shelfId, setShelfId] = useState<(typeof SHELVES)[number]["id"]>("preferences");
-  const [mcpOn, setMcpOn] = useState(true);
 
   useEffect(() => {
     if (!copied) return;
@@ -363,7 +293,6 @@ export function LandingPage({
         ? BUNDLED_SKILLS.map(([slug]) => ({ id: slug, label: slug }))
         : TERMINAL_FILES;
   const openFile = deskFiles.find((item) => item.id === openFileId) ?? null;
-  const agent = AGENTS.find((item) => item.id === agentId) ?? AGENTS[0];
   const shelf = SHELVES.find((item) => item.id === shelfId) ?? SHELVES[0];
 
   return (
@@ -378,9 +307,9 @@ export function LandingPage({
           </a>
           <nav className="landingNav" aria-label="Primary">
             <a href="#install">Install</a>
+            <a href="#howitworks">How it works</a>
             <a href="#shelves">Shelves</a>
             <a href="#skills">Skills</a>
-            <a href="#mcp">MCP</a>
           </nav>
           <div className="landingActions">
             <button
@@ -410,17 +339,16 @@ export function LandingPage({
           <div className="landingWrap landingHeroInner">
             <p className="landingPill">
               <span className="landingPillDot" aria-hidden="true" />
-              A lightweight terminal with a file tree, built for agents
+              Native desk, built in Rust
             </p>
             <div className="landingHeadline">
               <h1>
-                A light native desk with a built-in terminal for Claude Code, Cursor, and the
-                agents you already run.
+                A light native desk with a built-in terminal for Claude Code,
+                Cursor, and the agents you already run.
               </h1>
               <p>
-                Paiku stays small while those agents run, and keeps the notes and instructions
-                they should already know in a folder on your machine (<code>~/Paiku</code>). The
-                folder stays yours.
+                Open a folder. Terminal and file tree in one window. Notes stay on disk so every
+                tool can use the same context.
               </p>
             </div>
 
@@ -443,7 +371,7 @@ export function LandingPage({
                 </button>
               </div>
               <p className="landingInstallNote">
-                One command installs the latest macOS build. To install a specific version, open
+                Installs the latest build for this Mac. Other platforms and older versions are on
                 the{" "}
                 <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
                   releases page
@@ -502,7 +430,7 @@ export function LandingPage({
                         <Icon name="terminal" />
                         <span className="landingCalloutCopy">
                           <strong>Terminal</strong>
-                          Claude and Codex in this window
+                          Agents run here
                         </span>
                       </li>
                     </ul>
@@ -641,63 +569,25 @@ export function LandingPage({
           </div>
         </section>
 
-        <section className="landingWrap landingSplit">
-          <article className="landingCard">
-            <span className="landingCardIcon">
-              <Icon name="bolt" />
-            </span>
-            <h2>Light on purpose</h2>
+        <section id="howitworks" className="landingWrap landingHow">
+          <div className="landingSectionHead">
+            <h2>How it works</h2>
             <p>
-              Paiku is a native Mac app: a real window, a real file tree, and a real terminal. It
-              stays light while Claude Code, Cursor, or another agent does the heavy work right
-              beside your files.
+              One native window: folder, preview, and terminal. Agents do the heavy work beside
+              your files. Notes stay on disk when something should stick.
             </p>
-            <dl className="landingFacts">
-              <div>
-                <dt>Native</dt>
-                <dd>Real window</dd>
-              </div>
-              <div>
-                <dt>Local</dt>
-                <dd>Real file tree</dd>
-              </div>
-              <div>
-                <dt>Direct</dt>
-                <dd>Real terminal</dd>
-              </div>
-            </dl>
-          </article>
-
-          <article className="landingCard">
-            <div className="landingCardTitle">
-              <h2>Skills</h2>
-              <code>skills/&lt;slug&gt;/SKILL.md</code>
-            </div>
-            <p>
-              A skill is one job, written once as Markdown at <code>skills/&lt;slug&gt;/SKILL.md</code>.
-              Paiku links that folder into Claude, Cursor, and the other agents it already
-              connects, so they can follow the file. Edit it in the pack. The link still points at
-              it.
-            </p>
-            <div className="landingTabs" role="tablist" aria-label="Connected agents">
-              {AGENTS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={item.id === agent.id}
-                  onClick={() => setAgentId(item.id)}
-                >
-                  <Icon name={item.icon} />
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <p className="landingLinkRow">
-              <span>{agent.from}</span>
-              <span>→ {agent.to}</span>
-            </p>
-          </article>
+          </div>
+          <ol className="landingFlow">
+            {HOW_FLOW.map((step, index) => (
+              <li key={step.title}>
+                <span className="landingFlowStep" aria-hidden="true">
+                  {index + 1}
+                </span>
+                <strong>{step.title}</strong>
+                <p>{step.body}</p>
+              </li>
+            ))}
+          </ol>
         </section>
 
         <section id="shelves" className="landingBand">
@@ -705,12 +595,14 @@ export function LandingPage({
             <div className="landingSectionHead">
               <h2>Shelves</h2>
               <p>
-                Give every agent the same memory. A shelf is a topic you want them to remember:
-                how you like to work, routines, goals, work, and personal life.
+                Agents don’t share memory—you switch tools and start over. Shelves are Markdown
+                folders on your machine; every agent that opens them sees the same notes. Git-push
+                the folder to share with your team or another computer.
               </p>
               <p>
-                Each note is a Markdown file in <code>shelves/&lt;shelf&gt;/</code> inside the pack
-                folder. Paiku reads that folder. Add your own. Every agent sees the same files.
+                Notes land there when something should stick. Agents write Markdown into the right
+                shelf—or ask one to follow <code>p-helper</code> and remember this / save that to
+                shelves.
               </p>
             </div>
             <div className="landingShelfGrid">
@@ -745,49 +637,20 @@ export function LandingPage({
             <h2>
               Bundled skills <span className="landingCount">8</span>
             </h2>
-            <p>These come with Paiku, seeded once. Change them or delete them. They stay yours.</p>
+            <p>
+              Seeded once. Change or delete them. Ask an agent to follow <code>p-ceo</code> (or
+              another skill below) and keep going until the check passes.
+            </p>
           </div>
           <div className="landingSkillExample">
-            <h3>What you type</h3>
-            <p>
-              Open the project in Claude Code, Cursor, or Codex and tell the agent to follow{" "}
-              <code>p-ceo</code>. In Claude that is <code>/p-ceo</code>.
-            </p>
+            <h3>Example</h3>
             <p className="landingSkillPrompt">
               Add annual billing. Teams pay once a year and can invite five people.
             </p>
-            <ol>
-              <li>
-                <span>
-                  That sentence is clear enough to start. If you had typed “make billing better”,{" "}
-                  <code>p-grill</code> would ask who pays, what done looks like, and what to leave
-                  out. You answer in the chat. Nothing is built until those answers are solid.
-                </span>
-              </li>
-              <li>
-                <span>
-                  <code>p-ceo</code> splits it into features: the pricing page, yearly checkout, and
-                  inviting five teammates. It writes what each one must do.
-                </span>
-              </li>
-              <li>
-                <span>
-                  Each feature gets a team led by <code>p-pm</code>. <code>p-dev</code> builds it
-                  in the repo. <code>p-qa</code> checks it against that write-up. The PM keeps the
-                  team going until the check passes.
-                </span>
-              </li>
-            </ol>
             <p>
-              A bug is the same conversation: “Checkout fails when the card is expired.” For a
-              one-line fix you can skip the split and say follow <code>p-dev</code>, with the
-              problem in one paragraph. <code>p-qa</code> still checks it.
-            </p>
-            <p>
-              <code>p-helper</code> is how you say “remember that we ship on Thursdays.”{" "}
-              <code>p-writing-skill</code> writes a new skill, such as your release checklist.{" "}
-              <code>p-feature-skill</code> keeps the research for one feature, such as annual
-              billing, in a folder the next session can read.
+              <code>p-ceo</code> clarifies if needed, splits the work, then{" "}
+              <code>p-pm</code> / <code>p-dev</code> / <code>p-qa</code> ship each piece.{" "}
+              <code>p-helper</code> remembers decisions for next time.
             </p>
           </div>
           <ul className="landingSkills">
@@ -795,7 +658,6 @@ export function LandingPage({
               <li key={slug}>
                 <header>
                   <code>{slug}</code>
-                  <span>SKILL.md</span>
                 </header>
                 <p>{line}</p>
               </li>
@@ -804,45 +666,12 @@ export function LandingPage({
         </section>
 
         <section id="mcp" className="landingBand">
-          <div className="landingWrap">
-            <article className="landingMcp">
-              <div>
-                <h2>
-                  MCP server <code>personal-os-mcp</code>
-                </h2>
-                <p>
-                  When an agent should search and update those notes itself, Paiku includes the
-                  Personal OS MCP server (<code>personal-os-mcp</code>). The Connect screen has the
-                  setup prompt. Agents can also read the pack folder on disk and leave MCP off.
-                </p>
-              </div>
-              <div className="landingMcpPanel">
-                <div className="landingMcpHead">
-                  <span>Mode preview</span>
-                  <div className="landingTabs" role="group" aria-label="MCP mode">
-                    <button type="button" aria-pressed={mcpOn} onClick={() => setMcpOn(true)}>
-                      MCP On
-                    </button>
-                    <button type="button" aria-pressed={!mcpOn} onClick={() => setMcpOn(false)}>
-                      Disk Only
-                    </button>
-                  </div>
-                </div>
-                {mcpOn ? (
-                  <pre>
-                    <span>server:</span> personal-os-mcp{"\n"}
-                    <span>tools:</span> list_shelves, search_context, get_note, upsert_note{"\n"}
-                    <span>status:</span> Agent can search and update notes
-                  </pre>
-                ) : (
-                  <pre>
-                    <span>server:</span> off{"\n"}
-                    <span>access:</span> Direct filesystem read (~/Paiku){"\n"}
-                    <span>status:</span> Agents read the folder and leave MCP off
-                  </pre>
-                )}
-              </div>
-            </article>
+          <div className="landingWrap landingMcpSimple">
+            <h2>Optional search tools</h2>
+            <p>
+              Agents already read and write notes as files. MCP is optional for keyword search from
+              Connect—you can leave it off.
+            </p>
           </div>
         </section>
       </main>
@@ -851,7 +680,7 @@ export function LandingPage({
         <div className="landingFrame">
           <p>
             <strong>Paiku</strong>
-            <span>· Local-first native desk · ~/Paiku</span>
+            <span>· Stays on your machine</span>
           </p>
           <div className="landingActions">
             <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">

@@ -87,12 +87,18 @@ describe("landing page", () => {
   it("shows Paiku and the latest-install command", async () => {
     act(() => root.render(<App />));
     expect(document.title).toBe("Paiku");
-    expect(container.querySelector("h1")?.textContent).toContain("light native desk");
+    expect(container.querySelector("h1")?.textContent).toContain(
+      "A light native desk with a built-in terminal for Claude Code, Cursor, and the agents you already run."
+    );
     expect(container.querySelector('img[alt*="Paiku window"]')?.getAttribute("alt")).toContain(
       "Paiku window",
     );
-    expect(container.textContent).toContain("light native desk");
-    expect(container.textContent).toContain("Light on purpose");
+    expect(container.textContent).toContain("Native desk, built in Rust");
+    expect(container.querySelector('a[href="#howitworks"]')?.textContent).toBe(
+      "How it works"
+    );
+    expect(container.querySelector('a[href="#shelves"]')?.textContent).toBe("Shelves");
+    expect(container.querySelector('a[href="#skills"]')?.textContent).toBe("Skills");
     const copy = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Copy install command"]'
     );
@@ -111,12 +117,20 @@ describe("landing page", () => {
     );
     expect(container.textContent).not.toContain("PAIKU_VERSION");
     expect(container.textContent).not.toContain("install-paiku-linux");
-    expect(container.textContent).toContain("Shelves");
+    expect(container.textContent).toContain("Remember what sticks");
+    expect(container.textContent).toContain("Work beside your files");
+    expect(container.textContent).toContain("Agents don’t share memory");
+    expect(container.textContent).toContain("save that to shelves");
+    expect(container.textContent).toContain("p-helper");
     expect(container.textContent).toContain("preferences");
-    expect(container.textContent).toContain("skills/<slug>/SKILL.md");
     expect(container.textContent).toContain("p-ceo");
     expect(container.textContent).toContain("p-feature-skill");
-    expect(container.textContent).toContain("personal-os-mcp");
+    expect(container.textContent).toContain("Optional search tools");
+    expect(container.textContent).toContain("leave it off");
+    expect(container.textContent).not.toContain("Search on");
+    expect(container.textContent).not.toContain("one job per file");
+    expect(container.textContent).not.toContain("Personal Context OS");
+    expect(container.textContent).toContain("Stays on your machine");
     const coffee = container.querySelector<HTMLAnchorElement>(
       'a[href="https://buymeacoffee.com/recursivetrail"]'
     );

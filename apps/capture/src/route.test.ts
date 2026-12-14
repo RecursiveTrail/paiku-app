@@ -7,6 +7,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#/")).toEqual({ view: "landing" });
     expect(parseRoute("#")).toEqual({ view: "landing" });
     expect(parseRoute("#install")).toEqual({ view: "landing" });
+    expect(parseRoute("#howitworks")).toEqual({ view: "landing" });
     expect(parseRoute("#shelves")).toEqual({ view: "landing" });
     expect(parseRoute("#skills")).toEqual({ view: "landing" });
     expect(parseRoute("#mcp")).toEqual({ view: "landing" });
