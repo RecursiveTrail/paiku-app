@@ -97,6 +97,9 @@ pub struct TerminalController {
     explorer_collapsed: bool,
     /// Active preview path (also in `open_previews` when Some).
     selected_rel: Option<String>,
+    /// Preview pane width the open Markdown file was last painted for.
+    /// Markdown wraps to the width at paint time, so a resize repaints it.
+    markdown_painted_w: std::cell::Cell<f64>,
     /// Ordered set of open preview files (multi-tab; persisted via session FR5).
     open_previews: Vec<String>,
     /// False while Shelves/Skills/MCP is frontmost — content-view splitters must hide.
@@ -410,6 +413,7 @@ impl TerminalController {
             preview_frac_of_rest,
             explorer_collapsed: false,
             selected_rel: None,
+            markdown_painted_w: std::cell::Cell::new(0.0),
             open_previews: Vec::new(),
             route_visible: true,
             mtm,
@@ -828,7 +832,7 @@ impl TerminalController {
                 unsafe {
                     let _: () = msg_send![&*self.preview, setTextContainerInset: NSSize::new(tokens::SPACE_4, tokens::SPACE_4)];
                 }
-                let _ = pw;
+                self.reflow_markdown_preview(pw);
             }
 
             self.panes.setFrame(NSRect::new(
@@ -2142,10 +2146,27 @@ impl TerminalController {
         self.apply_preview_strip_layout(&layout, bar_h);
     }
 
+    /// Repaint an open Markdown preview when the pane width changed since it
+    /// was painted. Its text wraps (and wide tables lock body text) to the
+    /// width at paint time; launch paints before the pane reaches its size.
+    fn reflow_markdown_preview(&self, pane_w: f64) {
+        let Some(rel) = self.selected_rel.clone() else {
+            return;
+        };
+        if !preview_text::is_markdown_path(&rel) {
+            return;
+        }
+        if (pane_w - self.markdown_painted_w.get()).abs() < 4.0 {
+            return;
+        }
+        self.preview_file(&rel);
+    }
+
     pub fn preview_file(&self, relative: &str) {
         let Some(root) = self.state.workspace_cwd.lock().clone() else {
             return;
         };
+        self.markdown_painted_w.set(self.preview_width());
         match workspace_fs::read_file(&root, relative) {
             Ok(workspace_fs::FileContent::Text { content, .. }) => {
                 let abs = std::path::Path::new(&root).join(relative);

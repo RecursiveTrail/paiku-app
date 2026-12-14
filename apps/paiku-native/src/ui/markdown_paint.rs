@@ -42,7 +42,13 @@ pub fn paint_markdown(tv: &NSTextView, path: &str, content: &str) {
         paiku_host::terminal_prefs::load_prefs().editor_font_size,
     );
     let doc = parse_markdown(content);
-    let viewport = unsafe { tv.frame().size.width }.max(240.0);
+    // The scroll view's visible width, not the text view's: a wide table
+    // stretches the text view past the pane, and a repaint must not read that.
+    let visible = unsafe { tv.enclosingScrollView() }
+        .map(|scroll| scroll.contentSize().width)
+        .filter(|w| *w > 0.0)
+        .unwrap_or_else(|| unsafe { tv.frame().size.width });
+    let viewport = visible.max(240.0);
     let preview_width = (viewport - 32.0).max(160.0);
     // The app paints on the AppKit main thread. Unit tests build an offscreen
     // text view from a worker thread; `tv.mtm()` rejects that, so tests pass
@@ -403,6 +409,19 @@ impl MdPaint {
         table.setCollapsesBorders(true);
         table.setHidesEmptyCells(false);
         table.setLayoutAlgorithm(NSTextTableLayoutAlgorithm::AutomaticLayoutAlgorithm);
+        if quote_depth > 0 {
+            // The quote bar goes on the table itself. A plain NSTextBlock
+            // must never enclose a table cell: see `cell_paragraph_blocks`.
+            let abs = NSTextBlockValueType::AbsoluteValueType;
+            table.setWidth_type_forLayer_edge(3.0, abs, NSTextBlockLayer::Border, EDGE_LEFT);
+            table.setBorderColor_forEdge(Some(&self.quote_bar), EDGE_LEFT);
+            table.setWidth_type_forLayer_edge(
+                12.0 * quote_depth as f64,
+                abs,
+                NSTextBlockLayer::Padding,
+                EDGE_LEFT,
+            );
+        }
 
         let mut grid: Vec<Vec<Vec<MdInline>>> = Vec::with_capacity(rows.len() + 1);
         grid.push(pad_row(header, cols));
@@ -424,12 +443,7 @@ impl MdPaint {
                     );
                 cell.setVerticalAlignment(NSTextBlockVerticalAlignment::TopAlignment);
                 self.style_cell(&cell, widths[col], header_row);
-                let block = cell.into_super();
-                let mut blocks = self.quote_chain(quote_depth);
-                if quote_depth == 0 && self.wide {
-                    blocks.insert(0, self.width_lock_block());
-                }
-                blocks.push(block);
+                let blocks = cell_paragraph_blocks(cell);
                 let para = paragraph(0.0, 0.0, 0.0, 0.0, &blocks, NSLineBreakMode::ByWordWrapping);
                 let font: &NSFont = if header_row { &bold } else { &self.body };
                 let color = if quote_depth > 0 {
@@ -902,6 +916,17 @@ fn paragraph_origin(storage: &NSMutableAttributedString, before: usize) -> usize
         }
     }
     0
+}
+
+/// `textBlocks` for a table cell paragraph: the cell alone.
+///
+/// AppKit's `NSTextTable` drawing sends `-table` to every block that encloses
+/// a cell, so a plain `NSTextBlock` (width lock, quote bar) in front of the
+/// cell crashes on draw with `-[NSTextBlock table]: unrecognized selector`.
+/// Quote styling lives on the `NSTextTable`; a wide table needs no width lock
+/// because its cells have absolute widths.
+fn cell_paragraph_blocks(cell: Retained<NSTextTableBlock>) -> Vec<Retained<NSTextBlock>> {
+    vec![cell.into_super()]
 }
 
 fn pad_row(row: &[Vec<MdInline>], cols: usize) -> Vec<Vec<MdInline>> {
