@@ -410,17 +410,13 @@ export function LandingPage({
           <div className="landingWrap landingHeroInner">
             <p className="landingPill">
               <span className="landingPillDot" aria-hidden="true" />
-              Native macOS · Local ~/Paiku folder · No account
+              Native macOS · Stays on your Mac
             </p>
             <div className="landingHeadline">
-              <h1>
-                A light native desk with a built-in terminal for Claude Code, Cursor, and the
-                agents you already run.
-              </h1>
+              <h1>A lightweight Mac terminal with a file tree, built for agents</h1>
               <p>
-                Paiku stays small while those agents run, and keeps the notes and instructions
-                they should already know in a folder on your machine (<code>~/Paiku</code>). No
-                account. The folder stays yours.
+                Open a folder, run the tools you already use beside a file tree, and keep your
+                notes on disk. Paiku stays small while the agents work.
               </p>
             </div>
 

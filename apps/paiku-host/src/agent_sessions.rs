@@ -20,6 +20,8 @@ use std::time::SystemTime;
 
 pub const REGISTRY_FILE: &str = "claude-sessions.json";
 pub const REGISTRY_CAP: usize = 200;
+/// Max rows shown in Restore Previous Session (newest first). On-disk registry may still hold [`REGISTRY_CAP`].
+pub const PICKER_UI_CAP: usize = 10;
 pub const HISTORY_FALLBACK_LIMIT: usize = 20;
 /// Bytes read from the head (first prompt) and tail (`ai-title` / `summary`) of a transcript.
 pub const TRANSCRIPT_WINDOW: u64 = 256 * 1024;
@@ -577,11 +579,19 @@ fn resolve_transcript(home: &Path, rec: &SessionRecord) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Picker rows, newest first. **Blocking file I/O — call off the main thread.**
+/// Keep only the newest [`PICKER_UI_CAP`] rows for the Restore Session panel.
+/// `entries` must already be newest-first.
+pub fn cap_picker_entries_for_ui(mut entries: Vec<PickerEntry>) -> Vec<PickerEntry> {
+    entries.truncate(PICKER_UI_CAP);
+    entries
+}
+
+/// Picker rows, newest first, capped at [`PICKER_UI_CAP`]. **Blocking file I/O — call off the main thread.**
 ///
-/// Registry rows (all of them, ≤200). When the registry is empty and `workspace_cwd` is set,
+/// Builds from the on-disk registry (≤[`REGISTRY_CAP`]), then keeps the newest
+/// [`PICKER_UI_CAP`] for the panel. When the registry is empty and `workspace_cwd` is set,
 /// falls back to the newest [`HISTORY_FALLBACK_LIMIT`] transcripts in that folder's Claude
-/// project dir ([`PickerSource::ClaudeHistory`]).
+/// project dir ([`PickerSource::ClaudeHistory`]), then applies the same UI cap.
 pub fn list_picker_entries(home: &Path, workspace_cwd: Option<&Path>) -> Vec<PickerEntry> {
     let registry = load_registry(home);
     let mut out: Vec<PickerEntry> = if registry.is_empty() {
@@ -611,7 +621,7 @@ pub fn list_picker_entries(home: &Path, workspace_cwd: Option<&Path>) -> Vec<Pic
             .collect()
     };
     out.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
-    out
+    cap_picker_entries_for_ui(out)
 }
 
 /// Convenience: [`list_picker_entries`] under the real `$HOME`.
@@ -1001,8 +1011,9 @@ mod tests {
 
         assert!(list_picker_entries(h, None).is_empty(), "no workspace → nothing");
         let rows = list_picker_entries(h, Some(Path::new(ws)));
-        assert_eq!(rows.len(), HISTORY_FALLBACK_LIMIT);
+        assert_eq!(rows.len(), PICKER_UI_CAP, "history fallback respects UI cap");
         assert_eq!(rows[0].session_id, "hist-24");
+        assert_eq!(rows.last().unwrap().session_id, "hist-15");
         assert!(rows.iter().all(|r| r.source == PickerSource::ClaudeHistory));
         assert!(rows.iter().all(|r| r.cwd == ws));
         assert_eq!(rows[0].source.label(), Some(HISTORY_SOURCE_LABEL));
@@ -1013,6 +1024,48 @@ mod tests {
         let rows = list_picker_entries(h, Some(Path::new(ws)));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].source, PickerSource::Registry);
+    }
+
+    #[test]
+    fn picker_ui_cap_keeps_at_most_10_newest() {
+        let now = Utc::now();
+        let mut many: Vec<PickerEntry> = (0..25)
+            .map(|i| PickerEntry {
+                agent: "claude".into(),
+                session_id: format!("s{i:02}"),
+                title: format!("t{i}"),
+                description: String::new(),
+                cwd: "/ws".into(),
+                transcript_path: None,
+                tab_id: None,
+                last_seen: Some(now - Duration::seconds(i)),
+                transcript_missing: true,
+                source: PickerSource::Registry,
+            })
+            .collect();
+        // Already newest-first (i=0 newest).
+        let capped = cap_picker_entries_for_ui(many.clone());
+        assert_eq!(capped.len(), PICKER_UI_CAP);
+        assert_eq!(capped[0].session_id, "s00");
+        assert_eq!(capped.last().unwrap().session_id, "s09");
+
+        many.truncate(3);
+        assert_eq!(cap_picker_entries_for_ui(many).len(), 3);
+
+        let home = tempdir().unwrap();
+        let h = home.path();
+        for i in 0..15 {
+            upsert_session_at(
+                h,
+                rec(&format!("reg-{i:02}"), "/ws", now - Duration::seconds(i)),
+            )
+            .unwrap();
+        }
+        assert_eq!(load_registry(h).len(), 15, "registry keeps more than UI cap");
+        let rows = list_picker_entries(h, None);
+        assert_eq!(rows.len(), PICKER_UI_CAP);
+        assert_eq!(rows[0].session_id, "reg-00");
+        assert_eq!(rows.last().unwrap().session_id, "reg-09");
     }
 
     #[test]
@@ -1031,7 +1084,8 @@ mod tests {
         let started = std::time::Instant::now();
         let rows = list_picker_entries(h, None);
         let took = started.elapsed();
-        assert_eq!(rows.len(), REGISTRY_CAP);
+        assert_eq!(rows.len(), PICKER_UI_CAP);
+        assert_eq!(load_registry(h).len(), REGISTRY_CAP, "on-disk registry still 200");
         assert!(rows.iter().all(|r| r.title == "Tail title"));
         assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
     }

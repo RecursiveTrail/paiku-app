@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.32] - 2026-12-14
+
+### Changed
+
+- Landing hero: “A lightweight Mac terminal with a file tree, built for agents”; pill is “Native macOS · Stays on your Mac”.
+- Restore Previous Session lists at most the **10** newest sessions (on-disk registry can still keep up to 200).
+- Preferences panel height tightened so Appearance sits under the header without a large empty band.
+
+Pack format: **unchanged**.
+
 ## [0.4.31] - 2026-12-14
 
 ### Added

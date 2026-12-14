@@ -33,7 +33,8 @@ const CLIPBOARD_OPTIONS: &[(&str, &str)] = &[
 const BOOL_OPTIONS: &[(&str, &str)] = &[("On", "true"), ("Off", "false")];
 
 const PANEL_W: f64 = 560.0;
-const PANEL_H: f64 = 520.0;
+/// Packed to content: footer + sections + snug top pad under the title bar (no empty band above Appearance).
+const PANEL_H: f64 = 428.0;
 /// Close left of Save; same width, 10pt gap.
 const PREFS_BTN_W: f64 = 80.0;
 const PREFS_SAVE_X: f64 = PANEL_W - tokens::SPACE_4 - PREFS_BTN_W;
