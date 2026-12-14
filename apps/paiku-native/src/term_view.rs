@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSGraphicsContext,
     NSMenu, NSMenuItem, NSResponder, NSStringDrawing, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSUInteger, NSURL};
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -120,6 +120,10 @@ pub trait VtTerminalApi {
             alt_scroll: true,
             ..Default::default()
         }
+    }
+    /// Program enabled bracketed paste (DEC mode 2004).
+    fn bracketed_paste(&self) -> bool {
+        false
     }
     /// OSC 8 URI on the visible cell, when libghostty-vt recorded one.
     fn hyperlink_at(&self, _row: u16, _col: u16) -> Option<String> {
@@ -637,6 +641,10 @@ impl VtTerminalApi for NativeVt {
         }
     }
 
+    fn bracketed_paste(&self) -> bool {
+        self.inner.dec_mode(2004)
+    }
+
     fn hyperlink_at(&self, row: u16, col: u16) -> Option<String> {
         if row >= self.rows || col >= self.cols {
             return None;
@@ -820,6 +828,10 @@ impl VtTerminalApi for BridgeVtTerminal {
 
     fn alt_screen(&self) -> bool {
         self.parser.screen().alternate_screen()
+    }
+
+    fn bracketed_paste(&self) -> bool {
+        self.parser.screen().bracketed_paste()
     }
 }
 
@@ -1234,6 +1246,28 @@ define_class!(
             }
         }
 
+        /// Accept dropped files (Finder, Desktop, other apps) and dropped text.
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, sender: &AnyObject) -> NSUInteger {
+            self.drop_operation(sender)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, sender: &AnyObject) -> NSUInteger {
+            self.drop_operation(sender)
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag_operation(&self, _sender: &AnyObject) -> bool {
+            true
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, sender: &AnyObject) -> bool {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.on_drop(sender)))
+                .unwrap_or(false)
+        }
+
         #[unsafe(method(termCopySelection:))]
         fn term_copy_selection_action(&self, _sender: Option<&AnyObject>) {
             self.copy_selection();
@@ -1305,7 +1339,13 @@ impl TermView {
             drag_moved: Cell::new(false),
         });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
-        unsafe { msg_send![super(this), initWithFrame: frame] }
+        let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        let types = NSArray::from_retained_slice(&[
+            NSString::from_str(PASTEBOARD_FILE_URL),
+            NSString::from_str(PASTEBOARD_STRING),
+        ]);
+        let _: () = unsafe { msg_send![&*view, registerForDraggedTypes: &*types] };
+        view
     }
 
     fn ns(&self) -> &NSView {
@@ -2095,10 +2135,17 @@ impl TermView {
         if text.is_empty() {
             return;
         }
+        self.paste_text(&text, false);
+    }
+
+    /// Write pasted or dropped text to the active PTY. `bracket` wraps it in
+    /// bracketed-paste markers when the program enabled mode 2004.
+    fn paste_text(&self, text: &str, bracket: bool) {
         let Some(id) = self.ivars().active.borrow().clone() else {
             return;
         };
         let payload = text.replace("\r\n", "\r").replace('\n', "\r");
+        let payload = crate::drop_paths::bracketed(&payload, bracket && self.bracketed_paste_on(&id));
         if let Some(edit) = self.plan_edit(&id) {
             self.clear_selection();
             if let SelectionEdit::ActiveLine(prefix) = edit {
@@ -2110,6 +2157,79 @@ impl TermView {
         self.apply_scroll_bottom();
         let _ = self.ivars().hub.inject_text(&id, &payload);
     }
+
+    fn bracketed_paste_on(&self, id: &str) -> bool {
+        self.ivars()
+            .grids
+            .try_borrow()
+            .ok()
+            .and_then(|grids| grids.get(id).map(|vt| vt.bracketed_paste()))
+            .unwrap_or(false)
+    }
+
+    /// Copy for files or text on the drag pasteboard, else none (0).
+    fn drop_operation(&self, sender: &AnyObject) -> NSUInteger {
+        let pb: Option<Retained<AnyObject>> = unsafe { msg_send![sender, draggingPasteboard] };
+        let Some(pb) = pb else { return 0 };
+        let types = NSArray::from_retained_slice(&[
+            NSString::from_str(PASTEBOARD_FILE_URL),
+            NSString::from_str(PASTEBOARD_STRING),
+        ]);
+        let found: Option<Retained<NSString>> =
+            unsafe { msg_send![&*pb, availableTypeFromArray: &*types] };
+        if found.is_some() && self.ivars().active.borrow().is_some() {
+            NS_DRAG_OPERATION_COPY
+        } else {
+            0
+        }
+    }
+
+    /// Type dropped file paths (escaped, like Terminal.app) or dropped text.
+    fn on_drop(&self, sender: &AnyObject) -> bool {
+        let pb: Option<Retained<AnyObject>> = unsafe { msg_send![sender, draggingPasteboard] };
+        let Some(pb) = pb else { return false };
+        let paths = dropped_file_paths(&pb);
+        let text = if paths.is_empty() {
+            let s: Option<Retained<NSString>> = unsafe {
+                msg_send![&*pb, stringForType: &*NSString::from_str(PASTEBOARD_STRING)]
+            };
+            match s {
+                Some(s) if s.length() > 0 => s.to_string(),
+                _ => return false,
+            }
+        } else {
+            crate::drop_paths::drop_text(&paths)
+        };
+        self.paste_text(&text, true);
+        self.claim_focus();
+        true
+    }
+}
+
+const PASTEBOARD_FILE_URL: &str = "public.file-url";
+const PASTEBOARD_STRING: &str = "public.utf8-plain-text";
+const NS_DRAG_OPERATION_COPY: NSUInteger = 1;
+
+/// File system paths of every file URL on the pasteboard, in drop order.
+fn dropped_file_paths(pb: &AnyObject) -> Vec<String> {
+    let items: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![pb, pasteboardItems] };
+    let Some(items) = items else {
+        return Vec::new();
+    };
+    let file_type = NSString::from_str(PASTEBOARD_FILE_URL);
+    let mut out = Vec::new();
+    for item in items.iter() {
+        let raw: Option<Retained<NSString>> = unsafe { msg_send![&*item, stringForType: &*file_type] };
+        let Some(raw) = raw else { continue };
+        let url: Option<Retained<NSURL>> = unsafe { msg_send![objc2::class!(NSURL), URLWithString: &*raw] };
+        let Some(url) = url else { continue };
+        // Finder hands out file reference URLs (file:///.file/id=…); resolve them.
+        let url = url.filePathURL().unwrap_or(url);
+        if let Some(path) = url.path() {
+            out.push(path.to_string());
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]

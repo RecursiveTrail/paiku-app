@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "macos")]
 mod app;
+mod drop_paths;
 #[cfg(all(target_os = "macos", ghostty_vt))]
 mod ghostty_vt;
 #[cfg(target_os = "macos")]

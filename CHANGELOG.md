@@ -4,9 +4,22 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.30] - 2026-12-14
+
+### Added
+
+- Drop files on the terminal to type their paths, as in Terminal.app. Each path is shell-escaped (`My File.png` → `My\ File.png`), several paths are separated by spaces, and a space follows the last one. Nothing runs. When the running program accepts bracketed paste, the drop arrives as a paste, so Claude Code attaches a dropped image. Dropped text is inserted as-is.
+
 ### Changed
 
 - The landing page Interactive Desk uses the same window as the app: folder name, document tabs, a file tree, and a preview. Terminal opens the README and a few sample files beside a black prompt. Shelves and Skills open their notes. MCP shows the Connect cards with copy buttons. The desk stays the same height as the app screenshot.
+
+### Fixed
+
+- Paiku no longer crashes when a Markdown preview shows a table wider than the pane or a table inside a quote. The crash came at launch when that file was the restored preview.
+- A Markdown preview wraps to the pane again after launch, a window resize, or a splitter drag. A file with a wide table no longer stays in a narrow column.
+
+Pack format: **unchanged**.
 
 ## [0.4.29] - 2026-12-13
 

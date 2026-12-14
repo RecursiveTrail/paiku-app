@@ -581,6 +581,76 @@ plain fence
         );
     }
 
+    /// AppKit's `NSTextTable` drawing sends `-table` to every block that
+    /// encloses a cell, so anything before a `NSTextTableBlock` in a
+    /// paragraph's `textBlocks` must be a table cell too. A plain
+    /// `NSTextBlock` there crashes the app on draw
+    /// (`-[NSTextBlock table]: unrecognized selector`).
+    fn non_cell_block_encloses_a_cell(storage: &NSAttributedString) -> Option<usize> {
+        let key = unsafe { NSParagraphStyleAttributeName };
+        let len = storage.length();
+        let mut index = 0usize;
+        while index < len {
+            let mut range = objc2_foundation::NSRange::new(0, 0);
+            let obj =
+                unsafe { storage.attribute_atIndex_effectiveRange(key, index, &mut range) };
+            if let Some(style) = obj.and_then(|o| o.downcast::<NSParagraphStyle>().ok()) {
+                let blocks = style.textBlocks();
+                let n = blocks.count();
+                if let Some(cell) = (0..n)
+                    .rev()
+                    .find(|&i| blocks.objectAtIndex(i).downcast_ref::<NSTextTableBlock>().is_some())
+                {
+                    if (0..cell).any(|i| {
+                        blocks.objectAtIndex(i).downcast_ref::<NSTextTableBlock>().is_none()
+                    }) {
+                        return Some(index);
+                    }
+                }
+            }
+            index = (range.location + range.length).max(index + 1);
+        }
+        None
+    }
+
+    #[test]
+    fn table_cells_are_never_wrapped_in_plain_text_blocks() {
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let cases = [
+            // Wider than a 360pt preview, so the preview scrolls sideways.
+            (
+                360.0,
+                "intro\n\n| Name | Note | More |\n| --- | --- | --- |\n| alpha | SupercalifragilisticexpialidociousTokenWide | another_long_cell_value_here |\n\nafter\n",
+            ),
+            // Narrow table inside a quote.
+            (900.0, "> | a | b |\n> | - | - |\n> | 1 | 2 |\n"),
+            // Nested quote, and a wide table inside it.
+            (
+                360.0,
+                "> > | Name | Note | More |\n> > | --- | --- | --- |\n> > | alpha | SupercalifragilisticexpialidociousTokenWide | another_long_cell_value_here |\n",
+            ),
+        ];
+        for (width, md) in cases {
+            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, 640.0));
+            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+            let tv = unsafe {
+                let t = NSTextView::alloc(mtm);
+                let t: objc2::rc::Retained<NSTextView> = msg_send![t, initWithFrame: frame];
+                t
+            };
+            scroll.setDocumentView(Some(&*tv));
+            set_text_file_preview(&tv, "tables.md", md);
+            let storage = unsafe { tv.textStorage() }.expect("storage");
+            let text = storage.string().to_string();
+            assert!(text.contains("Name") || text.contains('a'), "{text}");
+            assert_eq!(
+                non_cell_block_encloses_a_cell(&storage),
+                None,
+                "a plain text block encloses a table cell (width {width}):\n{md}"
+            );
+        }
+    }
+
     fn line_fragment_count(tv: &NSTextView) -> usize {
         let lm: Option<objc2::rc::Retained<AnyObject>> = unsafe { msg_send![tv, layoutManager] };
         let tc: Option<objc2::rc::Retained<AnyObject>> = unsafe { msg_send![tv, textContainer] };
