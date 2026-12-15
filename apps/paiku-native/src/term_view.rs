@@ -1063,7 +1063,50 @@ fn row_wraps(snap: &VtScreenSnapshot, row: u16) -> bool {
         .unwrap_or(false)
 }
 
-/// First row of the soft-wrapped live-input run that contains the caret.
+/// Cap on Enter-separated (hard-newline) rows above the caret that still count as
+/// live prompt. Stops runaway expansion into chat history on alt-screen TUIs.
+const LIVE_INPUT_HARD_NL_MAX: u16 = 12;
+
+fn row_has_glyph(snap: &VtScreenSnapshot, row: u16) -> bool {
+    line_cells(snap, row)
+        .iter()
+        .any(|c| c.text && !c.space)
+}
+
+/// Leading glyphs on `row` as a short string (leading spaces skipped).
+fn row_leading_text(snap: &VtScreenSnapshot, row: u16, max_chars: usize) -> String {
+    let raw = viewport_row_text(snap, row);
+    let t = raw.trim_start();
+    t.chars().take(max_chars).collect()
+}
+
+/// Primary shell / REPL prompt line — do not hard-NL-walk above these into history.
+fn looks_like_primary_prompt_row(snap: &VtScreenSnapshot, row: u16) -> bool {
+    let s = row_leading_text(snap, row, 4);
+    let t = s.trim_start();
+    t.starts_with("$ ")
+        || t.starts_with("% ")
+        || t.starts_with("# ")
+        || t.starts_with("> ")
+        || t.starts_with("❯ ")
+        || t == "$"
+        || t == "%"
+        || t == "#"
+        || t == ">"
+        || t == "❯"
+}
+
+/// True when every row from `start` through `cur_row - 1` soft-wraps (one logical line).
+fn live_input_soft_wrap_only(snap: &VtScreenSnapshot, start_row: u16, cur_row: u16) -> bool {
+    if start_row >= cur_row {
+        return true;
+    }
+    (start_row..cur_row).all(|r| row_wraps(snap, r))
+}
+
+/// First row of the live-input run that contains the caret.
+/// Soft-wraps always join. Hard newlines (Enter in agy / multiline prompts) join
+/// upward until a blank separator, a primary prompt line, or [`LIVE_INPUT_HARD_NL_MAX`].
 fn live_input_start_row(snap: &VtScreenSnapshot) -> Option<u16> {
     let cur = snap.cursor;
     if !cur.visible || cur.row >= snap.rows {
@@ -1072,6 +1115,30 @@ fn live_input_start_row(snap: &VtScreenSnapshot) -> Option<u16> {
     let mut start = cur.row;
     while start > 0 && row_wraps(snap, start - 1) {
         start -= 1;
+    }
+    // Soft-wrap already spanned rows — do not also absorb history via hard NL.
+    if start < cur.row {
+        return Some(start);
+    }
+    let mut hard_steps = 0u16;
+    while start > 0 {
+        // Stay on a `$ ` / `❯ ` prompt line; history is above it.
+        if looks_like_primary_prompt_row(snap, start) {
+            break;
+        }
+        let prev = start - 1;
+        if row_wraps(snap, prev) {
+            start = prev;
+            continue;
+        }
+        if hard_steps >= LIVE_INPUT_HARD_NL_MAX {
+            break;
+        }
+        if !row_has_glyph(snap, prev) {
+            break;
+        }
+        start = prev;
+        hard_steps += 1;
     }
     Some(start)
 }
@@ -1106,6 +1173,54 @@ fn caret_moves_linear(from: usize, to: usize, app_cursor: bool) -> Vec<u8> {
         (to - from, b'C')
     };
     arrow(byte, false, false, false, app_cursor).repeat(n)
+}
+
+/// Move caret across hard-newline rows with ↑/↓, then adjust column with ←/→.
+/// Assumes the program keeps (or clamps) the column across vertical moves.
+fn caret_moves_grid(
+    snap: &VtScreenSnapshot,
+    from_row: u16,
+    from_col: u16,
+    to_row: u16,
+    to_col: u16,
+    app_cursor: bool,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    if to_row < from_row {
+        let n = (from_row - to_row) as usize;
+        out.extend(arrow(b'A', false, false, false, app_cursor).repeat(n));
+    } else if to_row > from_row {
+        let n = (to_row - from_row) as usize;
+        out.extend(arrow(b'B', false, false, false, app_cursor).repeat(n));
+    }
+    let line = line_cells(snap, to_row);
+    let assumed = lead_col(&line, from_col.min(snap.cols));
+    let target = lead_col(&line, to_col.min(snap.cols));
+    out.extend(caret_moves(&line, assumed, target, app_cursor));
+    out
+}
+
+/// Clamp a click/selection column on `row` to the editable end of that row.
+fn clamp_live_col(snap: &VtScreenSnapshot, row: u16, col: u16) -> u16 {
+    let line = line_cells(snap, row);
+    let cur = snap.cursor;
+    let end = if row == cur.row {
+        input_end(&line, cur.col)
+    } else {
+        // Non-cursor live rows: editable through the last glyph (trim trailing spaces).
+        let mut last = 0u16;
+        for (i, cell) in line.iter().enumerate() {
+            if cell.text && !cell.space {
+                last = (i as u16).saturating_add(1);
+            } else if cell.continuation {
+                continue;
+            } else if !cell.text {
+                break;
+            }
+        }
+        last
+    };
+    lead_col(&line, col.min(end))
 }
 
 /// Advance one shell character past `(row, col)` within the soft-wrap run.
@@ -1171,7 +1286,7 @@ fn plan_selection_edit(
     let Some(start_row) = live_input_start_row(snap) else {
         return SelectionEdit::ReadOnly;
     };
-    // Live input = soft-wrapped run containing the caret (primary or alt screen).
+    // Live input = soft-wrap and/or hard-newline prompt block ending at the caret.
     if s.row < start_row || e.row > cur.row {
         return SelectionEdit::ReadOnly;
     }
@@ -1182,22 +1297,75 @@ fn plan_selection_edit(
             &line, cur.col, s.col, e.col, app_cursor,
         ));
     }
-    let end_lin = live_input_end_linear(snap, start_row);
-    let cur_lin = linear_index(snap, start_row, cur.row, cur.col).min(end_lin);
-    let s_line = line_cells(snap, s.row);
-    let start_lin = linear_index(snap, start_row, s.row, lead_col(&s_line, s.col)).min(end_lin);
-    let after = advance_cell(snap, e.row, e.col);
-    let mut end_ex = if after.col >= snap.cols && after.row == e.row {
-        linear_index(snap, start_row, e.row, snap.cols)
+    let soft_only = live_input_soft_wrap_only(snap, start_row, cur.row);
+    if soft_only {
+        let end_lin = live_input_end_linear(snap, start_row);
+        let cur_lin = linear_index(snap, start_row, cur.row, cur.col).min(end_lin);
+        let s_line = line_cells(snap, s.row);
+        let start_lin =
+            linear_index(snap, start_row, s.row, lead_col(&s_line, s.col)).min(end_lin);
+        let after = advance_cell(snap, e.row, e.col);
+        let mut end_ex = if after.col >= snap.cols && after.row == e.row {
+            linear_index(snap, start_row, e.row, snap.cols)
+        } else {
+            linear_index(snap, start_row, after.row, after.col)
+        };
+        end_ex = end_ex.min(end_lin);
+        if start_lin >= end_ex {
+            return SelectionEdit::ActiveLine(Vec::new());
+        }
+        let mut bytes = caret_moves_linear(cur_lin, end_ex, app_cursor);
+        bytes.extend(std::iter::repeat(0x7f).take(end_ex - start_lin));
+        return SelectionEdit::ActiveLine(bytes);
+    }
+    // Hard-newline prompt: ↑/↓ to the selection end, then DEL per selected glyph.
+    let end_row = e.row;
+    let end_col = if row_wraps(snap, e.row) {
+        let after = advance_cell(snap, e.row, e.col);
+        if after.row == e.row {
+            clamp_live_col(snap, e.row, after.col)
+        } else {
+            clamp_live_col(snap, e.row, snap.cols)
+        }
     } else {
-        linear_index(snap, start_row, after.row, after.col)
+        let line = line_cells(snap, e.row);
+        let mut c = lead_col(&line, e.col).saturating_add(1);
+        while line.get(c as usize).is_some_and(|x| x.continuation) {
+            c = c.saturating_add(1);
+        }
+        clamp_live_col(snap, e.row, c)
     };
-    end_ex = end_ex.min(end_lin);
-    if start_lin >= end_ex {
+    let start_col = clamp_live_col(snap, s.row, s.col);
+    let del_count = {
+        let mut n = 0usize;
+        if s.row == e.row {
+            let line = line_cells(snap, s.row);
+            n = char_span(&line, start_col, end_col.max(start_col));
+        } else {
+            let first = line_cells(snap, s.row);
+            n += char_span(&first, start_col, snap.cols);
+            for r in (s.row + 1)..e.row {
+                let line = line_cells(snap, r);
+                n += char_span(&line, 0, snap.cols);
+            }
+            let last = line_cells(snap, e.row);
+            n += char_span(&last, 0, end_col);
+        }
+        n
+    };
+    if del_count == 0 {
         return SelectionEdit::ActiveLine(Vec::new());
     }
-    let mut bytes = caret_moves_linear(cur_lin, end_ex, app_cursor);
-    bytes.extend(std::iter::repeat(0x7f).take(end_ex - start_lin));
+    // Place caret at exclusive end of selection, then DEL backward.
+    let mut bytes = caret_moves_grid(
+        snap,
+        cur.row,
+        cur.col,
+        end_row,
+        end_col,
+        app_cursor,
+    );
+    bytes.extend(std::iter::repeat(0x7f).take(del_count));
     SelectionEdit::ActiveLine(bytes)
 }
 
@@ -1222,12 +1390,15 @@ fn plan_click_caret(
         let line = line_cells(snap, cur.row);
         return caret_move_bytes(&line, cur.col, pos.col, app_cursor);
     }
-    let end_lin = live_input_end_linear(snap, start_row);
-    let cur_lin = linear_index(snap, start_row, cur.row, cur.col).min(end_lin);
-    let line = line_cells(snap, pos.row);
-    let col = lead_col(&line, pos.col);
-    let target = linear_index(snap, start_row, pos.row, col).min(end_lin);
-    caret_moves_linear(cur_lin, target, app_cursor)
+    let target_col = clamp_live_col(snap, pos.row, pos.col);
+    if live_input_soft_wrap_only(snap, start_row, cur.row) {
+        let end_lin = live_input_end_linear(snap, start_row);
+        let cur_lin = linear_index(snap, start_row, cur.row, cur.col).min(end_lin);
+        let target = linear_index(snap, start_row, pos.row, target_col).min(end_lin);
+        return caret_moves_linear(cur_lin, target, app_cursor);
+    }
+    // Enter-separated multiline (agy / agent prompts): ↑/↓ then ←/→.
+    caret_moves_grid(snap, cur.row, cur.col, pos.row, target_col, app_cursor)
 }
 
 // ---------------------------------------------------------------------------
@@ -3285,6 +3456,55 @@ mod tests {
             "alt-screen click on the caret row still walks left"
         );
         assert!(plan_click_caret(&snap, GridPos { row: other, col: 0 }, true, false).is_empty());
+    }
+
+    #[test]
+    fn fr1_hard_newline_live_input_click_across_rows() {
+        // agy / agent prompts: Enter makes hard newlines (no soft-wrap flags).
+        // Blank row separates history from the multiline prompt block.
+        let mut vt = BridgeVtTerminal::new(40, 10);
+        vt.write(b"hist\r\n\r\nline one\r\nline two\r\nline three");
+        let snap = vt.snapshot();
+        let cur = snap.cursor;
+        assert!(cur.row >= 4, "cursor should sit on line three, got {cur:?}");
+        assert!(
+            !row_wraps(&snap, cur.row.saturating_sub(1)),
+            "Enter-separated rows must not soft-wrap"
+        );
+        let start = live_input_start_row(&snap).expect("live input");
+        assert!(
+            start < cur.row,
+            "hard-newline prompt must span multiple rows (start={start}, cur={})",
+            cur.row
+        );
+        assert!(
+            !live_input_soft_wrap_only(&snap, start, cur.row),
+            "block must be classified as hard-newline"
+        );
+
+        let click = plan_click_caret(
+            &snap,
+            GridPos {
+                row: start,
+                col: 2,
+            },
+            true,
+            false,
+        );
+        assert!(
+            !click.is_empty(),
+            "click on an earlier hard-NL prompt row must emit keys"
+        );
+        assert!(
+            click.windows(3).any(|w| w == b"\x1b[A"),
+            "expected ↑ to reach an earlier prompt row, got {click:?}"
+        );
+
+        // History above the blank separator stays inert.
+        assert!(
+            plan_click_caret(&snap, GridPos { row: 0, col: 0 }, true, false).is_empty(),
+            "history above the blank separator must not move the caret"
+        );
     }
 
     #[test]

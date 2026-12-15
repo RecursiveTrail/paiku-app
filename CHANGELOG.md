@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.35] - 2026-12-15
+
+### Fixed
+
+- Terminal: mouse click / select-delete on **Enter-separated** multiline prompts (e.g. agy) — not only soft-wrapped rows. Uses ↑/↓ between hard-newline rows; stops at blank lines and `$ `/`❯ ` prompt boundaries so history stays read-only.
+
 ## [0.4.34] - 2026-12-15
 
 ### Added
