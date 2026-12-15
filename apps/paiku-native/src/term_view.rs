@@ -1223,8 +1223,8 @@ fn caret_moves_linear(from: usize, to: usize, app_cursor: bool) -> Vec<u8> {
     arrow(byte, false, false, false, app_cursor).repeat(n)
 }
 
-/// Move caret across hard-newline rows with ↑/↓, then adjust column with ←/→.
-/// Assumes the program keeps (or clamps) the column across vertical moves.
+/// Move caret across hard-newline rows with ↑/↓, then column via Ctrl+A + →.
+/// (Do not assume the old column survived the vertical move — many TUIs reset it.)
 fn caret_moves_grid(
     snap: &VtScreenSnapshot,
     from_row: u16,
@@ -1234,18 +1234,83 @@ fn caret_moves_grid(
     app_cursor: bool,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    if to_row < from_row {
-        let n = (from_row - to_row) as usize;
-        out.extend(arrow(b'A', false, false, false, app_cursor).repeat(n));
-    } else if to_row > from_row {
-        let n = (to_row - from_row) as usize;
-        out.extend(arrow(b'B', false, false, false, app_cursor).repeat(n));
-    }
     let line = line_cells(snap, to_row);
-    let assumed = lead_col(&line, from_col.min(snap.cols));
     let target = lead_col(&line, to_col.min(snap.cols));
-    out.extend(caret_moves(&line, assumed, target, app_cursor));
+    if to_row != from_row {
+        if to_row < from_row {
+            let n = (from_row - to_row) as usize;
+            out.extend(arrow(b'A', false, false, false, app_cursor).repeat(n));
+        } else {
+            let n = (to_row - from_row) as usize;
+            out.extend(arrow(b'B', false, false, false, app_cursor).repeat(n));
+        }
+        // Beginning of line (emacs), then right to the click column.
+        out.push(0x01);
+        let n = char_span(&line, 0, target);
+        if n > 0 {
+            out.extend(arrow(b'C', false, false, false, app_cursor).repeat(n));
+        }
+    } else {
+        out.extend(caret_moves(
+            &line,
+            lead_col(&line, from_col.min(snap.cols)),
+            target,
+            app_cursor,
+        ));
+    }
     out
+}
+
+/// First editable column on a live-input row (skip a leading `$ `/`❯ ` shell prompt).
+fn live_input_first_col(snap: &VtScreenSnapshot, row: u16) -> u16 {
+    let raw = viewport_row_text(snap, row);
+    let trimmed = raw.trim_start();
+    let lead = (raw.len().saturating_sub(trimmed.len())) as u16;
+    let skip = if trimmed.starts_with("$ ")
+        || trimmed.starts_with("% ")
+        || trimmed.starts_with("# ")
+        || trimmed.starts_with("> ")
+        || trimmed.starts_with("❯ ")
+    {
+        2u16
+    } else if trimmed.starts_with('$')
+        || trimmed.starts_with('%')
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('>')
+        || trimmed.starts_with('❯')
+    {
+        1u16
+    } else {
+        0u16
+    };
+    lead.saturating_add(skip)
+}
+
+/// Inclusive selection covering the whole live prompt block (for ⌘A).
+fn plan_select_all_live_input(
+    snap: &VtScreenSnapshot,
+    viewport_active: bool,
+) -> Option<Selection> {
+    if !viewport_active || !snap.cursor.visible {
+        return None;
+    }
+    let (start_row, end_row) = live_input_row_bounds(snap)?;
+    let start_col = live_input_first_col(snap, start_row);
+    let end_exclusive = clamp_live_col(snap, end_row, snap.cols);
+    if end_row == start_row && end_exclusive <= start_col {
+        return None;
+    }
+    let head_col = end_exclusive.saturating_sub(1).max(start_col);
+    Some(Selection {
+        anchor: GridPos {
+            row: start_row,
+            col: start_col,
+        },
+        head: GridPos {
+            row: end_row,
+            col: head_col,
+        },
+    })
 }
 
 /// Clamp a click/selection column on `row` to the editable end of that row.
@@ -1574,6 +1639,10 @@ define_class!(
                         self.copy_selection();
                         return true;
                     }
+                    if ch == "a" {
+                        self.select_all_live_input();
+                        return true;
+                    }
                 }
                 false
             }));
@@ -1657,6 +1726,11 @@ define_class!(
         #[unsafe(method(termPasteFromMenu:))]
         fn term_paste_from_menu_action(&self, _sender: Option<&AnyObject>) {
             self.paste();
+        }
+
+        #[unsafe(method(termSelectAllLive:))]
+        fn term_select_all_live_action(&self, _sender: Option<&AnyObject>) {
+            self.select_all_live_input();
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -1944,6 +2018,26 @@ impl TermView {
         }
     }
 
+    /// ⌘A: highlight the whole live prompt block (Delete then clears it via FR7).
+    fn select_all_live_input(&self) {
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return;
+        };
+        let sel = {
+            let Ok(grids) = self.ivars().grids.try_borrow() else {
+                return;
+            };
+            let Some(vt) = grids.get(&id) else {
+                return;
+            };
+            plan_select_all_live_input(&vt.snapshot(), vt.viewport_active())
+        };
+        if self.ivars().selection.get() != sel {
+            self.ivars().selection.set(sel);
+            self.ns().setNeedsDisplay(true);
+        }
+    }
+
     /// Right-click / control-click: Copy (if selection) + Paste (same path as ⌘V).
     fn popup_edit_menu(&self, event: &NSEvent) {
         let mtm = MainThreadMarker::from(self);
@@ -1990,6 +2084,16 @@ impl TermView {
             paste.setTarget(Some(self));
             paste.setEnabled(paste_ok);
             menu.addItem(&paste);
+
+            let select_all = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Select All"),
+                Some(sel!(termSelectAllLive:)),
+                &NSString::from_str(""),
+            );
+            select_all.setTarget(Some(self));
+            select_all.setEnabled(true);
+            menu.addItem(&select_all);
 
             let _: bool = msg_send![
                 class!(NSMenu),
@@ -2447,6 +2551,11 @@ impl TermView {
             }
             if ch == "c" {
                 self.copy_selection();
+                return;
+            }
+            if ch == "a" {
+                self.select_all_live_input();
+                return;
             }
             return;
         }
@@ -3504,6 +3613,24 @@ mod tests {
             "alt-screen click on the caret row still walks left"
         );
         assert!(plan_click_caret(&snap, GridPos { row: other, col: 0 }, true, false).is_empty());
+    }
+
+    #[test]
+    fn fr1_cmd_a_selects_live_prompt_for_delete() {
+        let mut vt = BridgeVtTerminal::new(40, 6);
+        vt.write(b"$ hello world");
+        let snap = vt.snapshot();
+        let sel = plan_select_all_live_input(&snap, true).expect("select all");
+        let (s, e) = sel.ordered();
+        assert_eq!(s.row, e.row);
+        assert!(s.col >= 2, "should skip `$ ` prompt, start={s:?}");
+        let SelectionEdit::ActiveLine(bytes) = plan_selection_edit(&snap, &sel, true, false) else {
+            panic!("select-all on live prompt must be deletable");
+        };
+        assert!(
+            bytes.iter().any(|&b| b == 0x7f),
+            "Delete after ⌘A must send DEL, got {bytes:?}"
+        );
     }
 
     #[test]

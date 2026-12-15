@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.37] - 2026-12-15
+
+### Added
+
+- Terminal: **⌘A** (and right-click **Select All**) selects the whole live prompt; **Delete** clears that selection.
+
+### Fixed
+
+- Terminal: cross-line caret clicks use **Ctrl+A + →** for the column (less guessy after ↑/↓).
+
 ## [0.4.36] - 2026-12-15
 
 ### Fixed
