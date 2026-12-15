@@ -43,7 +43,11 @@ pub const CONTENT_SEARCH_MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Whether a directory name should be skipped while walking a workspace.
 pub fn should_skip_dir_name(name: &str) -> bool {
-    SKIP_DIR_NAMES.contains(&name) || name.starts_with("._")
+    // `*-target` covers custom Cargo dirs (`.paiku-native-target`,
+    // `personal-os-desktop-target`) that are not the plain name `target`.
+    SKIP_DIR_NAMES.contains(&name)
+        || name.starts_with("._")
+        || name.ends_with("-target")
 }
 
 /// Top-level pack dirs hidden from the Shelves explorer (`skills/` belongs to Skills;
@@ -610,6 +614,18 @@ mod tests {
         fs::write(dir.path().join("node_modules").join("pkg.js"), "x").unwrap();
         fs::create_dir(dir.path().join("target")).unwrap();
         fs::write(dir.path().join("target").join("debug"), "x").unwrap();
+        fs::create_dir(dir.path().join(".paiku-native-target")).unwrap();
+        fs::write(
+            dir.path().join(".paiku-native-target").join("debug"),
+            "x",
+        )
+        .unwrap();
+        fs::create_dir(dir.path().join("personal-os-desktop-target")).unwrap();
+        fs::write(
+            dir.path().join("personal-os-desktop-target").join("out"),
+            "x",
+        )
+        .unwrap();
 
         let indexed = index_workspace_files(dir.path(), QUICK_OPEN_INDEX_CAP);
         assert!(indexed.iter().any(|p| p == "README.md"));
@@ -617,6 +633,8 @@ mod tests {
         assert!(!indexed.iter().any(|p| p.contains(".git")));
         assert!(!indexed.iter().any(|p| p.contains("node_modules")));
         assert!(!indexed.iter().any(|p| p.contains("target")));
+        assert!(!indexed.iter().any(|p| p.contains(".paiku-native-target")));
+        assert!(!indexed.iter().any(|p| p.contains("personal-os-desktop-target")));
         assert!(!indexed.iter().any(|p| p.contains(".DS_Store")));
 
         let capped = index_workspace_files(dir.path(), 1);

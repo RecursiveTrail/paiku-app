@@ -1057,8 +1057,11 @@ impl QuickOpenController {
             return;
         }
         let row_count = rows.len();
-        let content_h = (row_count as f64 * list_row_h()).max(list_row_h());
         let width = PANEL_W - 2.0 * tokens::SPACE_3;
+        // At least as tall as the scroll clip — short docs sit at the bottom of
+        // NSScrollView otherwise (same pattern as session_picker).
+        let list_h = PANEL_H - LIST_TOP_PAD - FOOTER_H;
+        let content_h = (row_count as f64 * list_row_h()).max(list_h);
         unsafe {
             self.list_host.setFrame(NSRect::new(
                 NSPoint::new(0.0, 0.0),
