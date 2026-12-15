@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.36] - 2026-12-15
+
+### Fixed
+
+- Terminal: after clicking **up** into a multiline prompt, clicks on lines **below** the caret work again (full prompt block is live, not only rows above the cursor).
+
 ## [0.4.35] - 2026-12-15
 
 ### Fixed
