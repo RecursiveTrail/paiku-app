@@ -4,6 +4,13 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.38] - 2026-12-15
+
+### Fixed
+
+- Terminal: cross-line clicks no longer send **Ctrl+A** (agy treated that as start-of-buffer → always line 1). Still ↑/↓ to change line, then ← to BOL + → to the click column.
+- Terminal: agent chrome **rule rows** (`────`) are excluded from live-input / ⌘A so Delete clears the prompt text, not the border.
+
 ## [0.4.37] - 2026-12-15
 
 ### Added
@@ -12,7 +19,7 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ### Fixed
 
-- Terminal: cross-line caret clicks use **Ctrl+A + →** for the column (less guessy after ↑/↓).
+- Terminal: cross-line caret column after ↑/↓ (superseded by 0.4.38’s no-Ctrl+A approach).
 
 ## [0.4.36] - 2026-12-15
 

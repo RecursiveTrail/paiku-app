@@ -1073,6 +1073,51 @@ fn row_has_glyph(snap: &VtScreenSnapshot, row: u16) -> bool {
         .any(|c| c.text && !c.space)
 }
 
+/// Agent CLI chrome: a row that is mostly box-drawing / rule characters (e.g. `────`).
+fn looks_like_rule_row(snap: &VtScreenSnapshot, row: u16) -> bool {
+    let raw = viewport_row_text(snap, row);
+    let non_space: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if non_space.chars().count() < 4 {
+        return false;
+    }
+    let is_rule = |c: char| {
+        matches!(
+            c,
+            '─' | '━' | '═' | '—'
+                | '-'
+                | '_'
+                | '┄'
+                | '┅'
+                | '┈'
+                | '┉'
+                | '╴'
+                | '╶'
+                | '╸'
+                | '╺'
+                | '╼'
+                | '╾'
+                | '│'
+                | '┃'
+                | '┌'
+                | '┐'
+                | '└'
+                | '┘'
+                | '├'
+                | '┤'
+                | '┬'
+                | '┴'
+                | '┼'
+                | '╭'
+                | '╮'
+                | '╯'
+                | '╰'
+        )
+    };
+    let total = non_space.chars().count();
+    let rules = non_space.chars().filter(|&c| is_rule(c)).count();
+    rules * 100 / total >= 80
+}
+
 /// Leading glyphs on `row` as a short string (leading spaces skipped).
 fn row_leading_text(snap: &VtScreenSnapshot, row: u16, max_chars: usize) -> String {
     let raw = viewport_row_text(snap, row);
@@ -1134,7 +1179,7 @@ fn live_input_start_row(snap: &VtScreenSnapshot) -> Option<u16> {
         if hard_steps >= LIVE_INPUT_HARD_NL_MAX {
             break;
         }
-        if !row_has_glyph(snap, prev) {
+        if !row_has_glyph(snap, prev) || looks_like_rule_row(snap, prev) {
             break;
         }
         start = prev;
@@ -1167,7 +1212,8 @@ fn live_input_end_row(snap: &VtScreenSnapshot) -> Option<u16> {
         if hard_steps >= LIVE_INPUT_HARD_NL_MAX {
             break;
         }
-        if !row_has_glyph(snap, next) {
+        // Blank or agent border (`────`) ends the prompt — do not select chrome.
+        if !row_has_glyph(snap, next) || looks_like_rule_row(snap, next) {
             break;
         }
         // A fresh primary prompt below is not part of this input block.
@@ -1176,6 +1222,10 @@ fn live_input_end_row(snap: &VtScreenSnapshot) -> Option<u16> {
         }
         end = next;
         hard_steps += 1;
+    }
+    // If the caret somehow sits on a rule row, back up into real text.
+    while end > 0 && looks_like_rule_row(snap, end) {
+        end -= 1;
     }
     Some(end)
 }
@@ -1223,8 +1273,11 @@ fn caret_moves_linear(from: usize, to: usize, app_cursor: bool) -> Vec<u8> {
     arrow(byte, false, false, false, app_cursor).repeat(n)
 }
 
-/// Move caret across hard-newline rows with ↑/↓, then column via Ctrl+A + →.
-/// (Do not assume the old column survived the vertical move — many TUIs reset it.)
+/// Move caret across hard-newline rows with ↑/↓ (click line switch), then column.
+///
+/// Do **not** send Ctrl+A — in multiline agent TUIs (agy / Ink) that often means
+/// start-of-buffer or select-all, which yank every click to line 1. Instead:
+/// ← enough to hit BOL (extra lefts are no-ops), then → to the click column.
 fn caret_moves_grid(
     snap: &VtScreenSnapshot,
     from_row: u16,
@@ -1244,8 +1297,8 @@ fn caret_moves_grid(
             let n = (to_row - from_row) as usize;
             out.extend(arrow(b'B', false, false, false, app_cursor).repeat(n));
         }
-        // Beginning of line (emacs), then right to the click column.
-        out.push(0x01);
+        let left_n = (snap.cols as usize).saturating_add(8);
+        out.extend(arrow(b'D', false, false, false, app_cursor).repeat(left_n));
         let n = char_span(&line, 0, target);
         if n > 0 {
             out.extend(arrow(b'C', false, false, false, app_cursor).repeat(n));
@@ -3702,6 +3755,38 @@ mod tests {
             !down.is_empty() && down.windows(3).any(|w| w == b"\x1b[B"),
             "click below the caret within the prompt must emit ↓, got {down:?}"
         );
+        assert!(
+            !down.contains(&0x01),
+            "must not send Ctrl+A (breaks agy multiline); got {down:?}"
+        );
+    }
+
+    #[test]
+    fn fr1_agent_rule_row_excluded_from_live_input_and_select_all() {
+        let mut vt = BridgeVtTerminal::new(40, 10);
+        // Multiline prompt + agent chrome border (agy-style).
+        vt.write(b"hist\r\n\r\nline one\r\nline two\r\n");
+        vt.write("─".repeat(20).as_bytes());
+        let snap = vt.snapshot();
+        // Cursor is on the rule row after the write — end_row must back up.
+        let (start, end) = live_input_row_bounds(&snap).expect("bounds");
+        assert!(
+            !looks_like_rule_row(&snap, end),
+            "live end must not be the ──── border (end={end})"
+        );
+        assert!(start <= end);
+        let sel = plan_select_all_live_input(&snap, true).expect("select all");
+        let (_, e) = sel.ordered();
+        assert!(
+            !looks_like_rule_row(&snap, e.row),
+            "⌘A must not include the border row"
+        );
+        let SelectionEdit::ActiveLine(bytes) = plan_selection_edit(&snap, &sel, true, false)
+        else {
+            panic!("select-all without border must be deletable");
+        };
+        assert!(bytes.iter().any(|&b| b == 0x7f));
+        assert!(!bytes.contains(&0x01), "delete path must not use Ctrl+A");
     }
 
     #[test]
