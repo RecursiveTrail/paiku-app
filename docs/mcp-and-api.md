@@ -117,7 +117,7 @@ Each tool result is one MCP text content item whose `text` is JSON.
 
 | Tool | Arguments | Decoded return value | Errors and missing data |
 | --- | --- | --- | --- |
-| `upsert_note` | `{ "id"?: string, "title": string, "shelf": string, "body": string, "tags"?: string[] }` | The saved `Note` `{ id, title, shelf, tags, created, updated, body, path }`. Omit `id` to create (`note_` plus 12 hex characters). Provide an existing `id` to update. Omit `tags` on an update to keep the tags already on that note. | An empty title or shelf returns a tool error whose text is `{"error":"..."}`. |
+| `upsert_note` | `{ "id"?: string, "title": string, "shelf": string, "body": string, "tags"?: string[] }` | The saved `Note` `{ id, title, shelf, tags, created, updated, body, path }`. Omit `id` to create (`note_` plus 12 hex characters). Provide an existing `id` to update. Omit `tags` on an update to keep the tags already on that note. `shelf` may be flat (`preferences`) or nested (`acme/preferences` → path `shelves/acme/preferences/…`). | An empty title or shelf returns a tool error whose text is `{"error":"..."}`. |
 | `delete_note` | `{ "idOrPath": string }` | `{ "ok": true }` when a note was removed; `{ "ok": false }` when the id or path was not found. | An empty `idOrPath` returns a tool error whose text is `{"error":"idOrPath must not be empty"}`. |
 
 `upsert_note` returns the saved note:

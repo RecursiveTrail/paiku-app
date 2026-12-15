@@ -49,6 +49,8 @@ pub struct VtPaintCell {
     pub wide: bool,
     pub wide_continuation: bool,
     pub bold: bool,
+    /// SGR 2 faint/dim — ghost suggestions, muted agent chrome.
+    pub faint: bool,
     pub inverse: bool,
     pub fg: VtColor,
     pub bg: VtColor,
@@ -68,6 +70,8 @@ pub struct VtScreenSnapshot {
     /// Row-major, `rows * cols` entries.
     pub cells: Vec<VtPaintCell>,
     pub cursor: VtCursor,
+    /// `row_soft_wrap[r]` true ⇒ row `r` soft-wraps onto `r+1` (live-input FR1).
+    pub row_soft_wrap: Vec<bool>,
 }
 
 /// Dev evidence: wheel events handled by `on_scroll` + last route tag.
@@ -278,6 +282,7 @@ impl NativeVt {
             rows,
             cells,
             cursor: self.read_cursor(),
+            row_soft_wrap: vec![false; rows as usize],
         }
     }
 
@@ -339,11 +344,13 @@ impl NativeVt {
         const STYLE_COLOR_PALETTE: u8 = 1;
         const STYLE_COLOR_RGB: u8 = 2;
         const STYLE_FLAG_BOLD: u16 = 1 << 0;
+        const STYLE_FLAG_FAINT: u16 = 1 << 2;
         const STYLE_FLAG_INVERSE: u16 = 1 << 4;
         const CELL_WIDE_NARROW: i32 = 0;
         const CELL_WIDE_WIDE: i32 = 1;
         // spacer / continuation — treat non-narrow+non-wide as continuation
         const GHOSTTY_SUCCESS: i32 = 0;
+        const ROW_DATA_WRAP: i32 = 1;
 
         extern "C" {
             fn ghostty_terminal_grid_ref(
@@ -352,11 +359,13 @@ impl NativeVt {
                 out_ref: *mut GhosttyGridRef,
             ) -> i32;
             fn ghostty_grid_ref_cell(r#ref: *const GhosttyGridRef, out_cell: *mut u64) -> i32;
+            fn ghostty_grid_ref_row(r#ref: *const GhosttyGridRef, out_row: *mut u64) -> i32;
             fn ghostty_grid_ref_style(
                 r#ref: *const GhosttyGridRef,
                 out_style: *mut GhosttyStyle,
             ) -> i32;
             fn ghostty_cell_get(cell: u64, data: i32, out: *mut std::ffi::c_void) -> i32;
+            fn ghostty_row_get(row: u64, data: i32, out: *mut std::ffi::c_void) -> i32;
         }
 
         fn style_color(c: &GhosttyStyleColor) -> VtColor {
@@ -376,6 +385,7 @@ impl NativeVt {
         let cols = self.cols;
         let rows = self.rows;
         let mut cells = empty_cells(cols, rows);
+        let mut row_soft_wrap = vec![false; rows as usize];
         let mut any = false;
         for row in 0..rows {
             for col in 0..cols {
@@ -396,6 +406,23 @@ impl NativeVt {
                 let rc = unsafe { ghostty_terminal_grid_ref(raw, point, &mut grid_ref) };
                 if rc != GHOSTTY_SUCCESS || grid_ref.node.is_null() {
                     continue;
+                }
+                if col == 0 {
+                    let mut ghostty_row: u64 = 0;
+                    if unsafe { ghostty_grid_ref_row(&grid_ref, &mut ghostty_row) } == GHOSTTY_SUCCESS
+                    {
+                        let mut wrapped = false;
+                        if unsafe {
+                            ghostty_row_get(
+                                ghostty_row,
+                                ROW_DATA_WRAP,
+                                &mut wrapped as *mut bool as *mut _,
+                            )
+                        } == GHOSTTY_SUCCESS
+                        {
+                            row_soft_wrap[row as usize] = wrapped;
+                        }
+                    }
                 }
                 let mut cell: u64 = 0;
                 if unsafe { ghostty_grid_ref_cell(&grid_ref, &mut cell) } != GHOSTTY_SUCCESS {
@@ -452,6 +479,7 @@ impl NativeVt {
                     wide: wide_tag == CELL_WIDE_WIDE,
                     wide_continuation: wide_tag != CELL_WIDE_NARROW && wide_tag != CELL_WIDE_WIDE,
                     bold: (style.flags & STYLE_FLAG_BOLD) != 0,
+                    faint: (style.flags & STYLE_FLAG_FAINT) != 0,
                     inverse: (style.flags & STYLE_FLAG_INVERSE) != 0,
                     fg: style_color(&style.fg_color),
                     bg: style_color(&style.bg_color),
@@ -466,6 +494,7 @@ impl NativeVt {
             rows,
             cells,
             cursor: self.read_cursor(),
+            row_soft_wrap,
         })
     }
 }
@@ -571,6 +600,7 @@ fn empty_cells(cols: u16, rows: u16) -> Vec<VtPaintCell> {
             wide: false,
             wide_continuation: false,
             bold: false,
+            faint: false,
             inverse: false,
             fg: VtColor::Default,
             bg: VtColor::Default,
@@ -717,7 +747,9 @@ impl VtTerminalApi for BridgeVtTerminal {
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
         let mut cells = Vec::with_capacity((rows as usize) * (cols as usize));
+        let mut row_soft_wrap = Vec::with_capacity(rows as usize);
         for row in 0..rows {
+            row_soft_wrap.push(screen.row_wrapped(row));
             for col in 0..cols {
                 let Some(cell) = screen.cell(row, col) else {
                     cells.push(VtPaintCell {
@@ -725,6 +757,7 @@ impl VtTerminalApi for BridgeVtTerminal {
                         wide: false,
                         wide_continuation: false,
                         bold: false,
+                        faint: false,
                         inverse: false,
                         fg: VtColor::Default,
                         bg: VtColor::Default,
@@ -740,6 +773,8 @@ impl VtTerminalApi for BridgeVtTerminal {
                     wide: cell.is_wide(),
                     wide_continuation: cell.is_wide_continuation(),
                     bold: cell.bold(),
+                    // vt100 bridge has no faint bit; product path is libghostty-vt.
+                    faint: false,
                     inverse: cell.inverse(),
                     fg: match cell.fgcolor() {
                         vt100::Color::Default => VtColor::Default,
@@ -764,6 +799,7 @@ impl VtTerminalApi for BridgeVtTerminal {
                 col: ccol,
                 visible: screen.scrollback() == 0 && !screen.hide_cursor(),
             },
+            row_soft_wrap,
         }
     }
 
@@ -988,7 +1024,7 @@ fn caret_moves(line: &[LineCell], from: u16, to: u16, app_cursor: bool) -> Vec<u
 }
 
 /// Bytes that move the shell caret to `target` on the cursor row (clamped to the
-/// end of the input run).
+/// end of the input run). Single-row helper retained for clarity / tests.
 fn caret_move_bytes(line: &[LineCell], cursor_col: u16, target: u16, app_cursor: bool) -> Vec<u8> {
     let end = input_end(line, cursor_col);
     let target = lead_col(line, target.min(end));
@@ -1019,6 +1055,82 @@ fn delete_selection_bytes(
     bytes
 }
 
+/// Soft-wrap flag for `row` (true ⇒ continues onto the next viewport row).
+fn row_wraps(snap: &VtScreenSnapshot, row: u16) -> bool {
+    snap.row_soft_wrap
+        .get(row as usize)
+        .copied()
+        .unwrap_or(false)
+}
+
+/// First row of the soft-wrapped live-input run that contains the caret.
+fn live_input_start_row(snap: &VtScreenSnapshot) -> Option<u16> {
+    let cur = snap.cursor;
+    if !cur.visible || cur.row >= snap.rows {
+        return None;
+    }
+    let mut start = cur.row;
+    while start > 0 && row_wraps(snap, start - 1) {
+        start -= 1;
+    }
+    Some(start)
+}
+
+/// Linear (reading-order) glyph index from the live-input start row to `(row, col)`.
+fn linear_index(snap: &VtScreenSnapshot, start_row: u16, row: u16, col: u16) -> usize {
+    let mut n = 0usize;
+    let row = row.min(snap.rows.saturating_sub(1));
+    for r in start_row..row {
+        let line = line_cells(snap, r);
+        n += char_span(&line, 0, snap.cols);
+    }
+    let line = line_cells(snap, row);
+    n + char_span(&line, 0, col.min(snap.cols))
+}
+
+/// Exclusive end of editable live input in linear space (clamped past the caret).
+fn live_input_end_linear(snap: &VtScreenSnapshot, start_row: u16) -> usize {
+    let cur = snap.cursor;
+    let line = line_cells(snap, cur.row);
+    let end_col = input_end(&line, cur.col);
+    linear_index(snap, start_row, cur.row, end_col)
+}
+
+fn caret_moves_linear(from: usize, to: usize, app_cursor: bool) -> Vec<u8> {
+    if to == from {
+        return Vec::new();
+    }
+    let (n, byte) = if to < from {
+        (from - to, b'D')
+    } else {
+        (to - from, b'C')
+    };
+    arrow(byte, false, false, false, app_cursor).repeat(n)
+}
+
+/// Advance one shell character past `(row, col)` within the soft-wrap run.
+fn advance_cell(snap: &VtScreenSnapshot, row: u16, col: u16) -> GridPos {
+    let line = line_cells(snap, row);
+    let mut c = col.saturating_add(1);
+    while line.get(c as usize).is_some_and(|x| x.continuation) {
+        c = c.saturating_add(1);
+    }
+    if c < snap.cols {
+        return GridPos { row, col: c };
+    }
+    if row + 1 < snap.rows && row_wraps(snap, row) {
+        GridPos {
+            row: row + 1,
+            col: 0,
+        }
+    } else {
+        GridPos {
+            row,
+            col: snap.cols,
+        }
+    }
+}
+
 /// Bytes that insert text (printable / UTF-8), as opposed to control keys.
 fn is_insert_bytes(bytes: &[u8]) -> bool {
     bytes
@@ -1026,10 +1138,20 @@ fn is_insert_bytes(bytes: &[u8]) -> bool {
         .is_some_and(|&b| b >= 0x20 && b != 0x7f && b != 0x1b)
 }
 
+/// Blend `fg` toward `bg` so SGR faint reads as a suggestion, not typed text.
+fn dim_fg(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
+    // ~45% fg / 55% bg — visibly greyer on both light and dark themes.
+    [
+        ((fg[0] as u16 * 45 + bg[0] as u16 * 55) / 100) as u8,
+        ((fg[1] as u16 * 45 + bg[1] as u16 * 55) / 100) as u8,
+        ((fg[2] as u16 * 45 + bg[2] as u16 * 55) / 100) as u8,
+    ]
+}
+
 /// Outcome of applying an edit gesture to the current selection.
 #[derive(Debug, PartialEq, Eq)]
 enum SelectionEdit {
-    /// Selection lies on the live shell input line; prefix deletes it.
+    /// Selection lies on the live shell input (single or soft-wrapped rows).
     ActiveLine(Vec<u8>),
     /// Scrollback / non-input rows — never fabricate history edits.
     ReadOnly,
@@ -1043,15 +1165,40 @@ fn plan_selection_edit(
 ) -> SelectionEdit {
     let (s, e) = sel.ordered();
     let cur = snap.cursor;
-    // The caret's row is editable on the primary screen and the alternate screen.
-    // Any other row is history: Delete must not rewrite it.
-    if !viewport_active || !cur.visible || s.row != e.row || s.row != cur.row {
+    if !viewport_active || !cur.visible {
         return SelectionEdit::ReadOnly;
     }
-    let line = line_cells(snap, cur.row);
-    SelectionEdit::ActiveLine(delete_selection_bytes(
-        &line, cur.col, s.col, e.col, app_cursor,
-    ))
+    let Some(start_row) = live_input_start_row(snap) else {
+        return SelectionEdit::ReadOnly;
+    };
+    // Live input = soft-wrapped run containing the caret (primary or alt screen).
+    if s.row < start_row || e.row > cur.row {
+        return SelectionEdit::ReadOnly;
+    }
+    // Fast path: single caret row keeps the original column planner.
+    if start_row == cur.row && s.row == e.row && s.row == cur.row {
+        let line = line_cells(snap, cur.row);
+        return SelectionEdit::ActiveLine(delete_selection_bytes(
+            &line, cur.col, s.col, e.col, app_cursor,
+        ));
+    }
+    let end_lin = live_input_end_linear(snap, start_row);
+    let cur_lin = linear_index(snap, start_row, cur.row, cur.col).min(end_lin);
+    let s_line = line_cells(snap, s.row);
+    let start_lin = linear_index(snap, start_row, s.row, lead_col(&s_line, s.col)).min(end_lin);
+    let after = advance_cell(snap, e.row, e.col);
+    let mut end_ex = if after.col >= snap.cols && after.row == e.row {
+        linear_index(snap, start_row, e.row, snap.cols)
+    } else {
+        linear_index(snap, start_row, after.row, after.col)
+    };
+    end_ex = end_ex.min(end_lin);
+    if start_lin >= end_ex {
+        return SelectionEdit::ActiveLine(Vec::new());
+    }
+    let mut bytes = caret_moves_linear(cur_lin, end_ex, app_cursor);
+    bytes.extend(std::iter::repeat(0x7f).take(end_ex - start_lin));
+    SelectionEdit::ActiveLine(bytes)
 }
 
 fn plan_click_caret(
@@ -1061,11 +1208,26 @@ fn plan_click_caret(
     app_cursor: bool,
 ) -> Vec<u8> {
     let cur = snap.cursor;
-    if !viewport_active || !cur.visible || pos.row != cur.row {
+    if !viewport_active || !cur.visible {
         return Vec::new();
     }
-    let line = line_cells(snap, cur.row);
-    caret_move_bytes(&line, cur.col, pos.col, app_cursor)
+    let Some(start_row) = live_input_start_row(snap) else {
+        return Vec::new();
+    };
+    if pos.row < start_row || pos.row > cur.row {
+        return Vec::new();
+    }
+    // Single-row: keep the original clamp-to-input_end semantics.
+    if start_row == cur.row {
+        let line = line_cells(snap, cur.row);
+        return caret_move_bytes(&line, cur.col, pos.col, app_cursor);
+    }
+    let end_lin = live_input_end_linear(snap, start_row);
+    let cur_lin = linear_index(snap, start_row, cur.row, cur.col).min(end_lin);
+    let line = line_cells(snap, pos.row);
+    let col = lead_col(&line, pos.col);
+    let target = linear_index(snap, start_row, pos.row, col).min(end_lin);
+    caret_moves_linear(cur_lin, target, app_cursor)
 }
 
 // ---------------------------------------------------------------------------
@@ -1885,6 +2047,11 @@ impl TermView {
                         VtColor::Indexed(i) => palette_color(&palette, i, false),
                         VtColor::Rgb(rgb) => rgb,
                     };
+                }
+                if cell.faint {
+                    // Blend toward the terminal background so SGR 2 reads as a
+                    // suggestion, not typed input (bold+faint still uses bold face).
+                    fg = dim_fg(fg, bg);
                 }
                 let x = PAD + col as f64 * cell_w;
                 let y = PAD + row as f64 * cell_h;
@@ -3118,6 +3285,106 @@ mod tests {
             "alt-screen click on the caret row still walks left"
         );
         assert!(plan_click_caret(&snap, GridPos { row: other, col: 0 }, true, false).is_empty());
+    }
+
+    #[test]
+    fn fr1_wrapped_live_input_click_and_delete_across_rows() {
+        // Narrow cols so "$ abcdefghijkl" soft-wraps onto a second row.
+        let mut vt = BridgeVtTerminal::new(8, 6);
+        vt.write(b"hist\r\n$ abcdefghijkl");
+        let snap = vt.snapshot();
+        let cur = snap.cursor;
+        assert!(cur.row >= 2, "input should wrap past the prompt row, cursor={cur:?}");
+        assert!(
+            row_wraps(&snap, cur.row - 1),
+            "penultimate live-input row must soft-wrap: wraps={:?}",
+            snap.row_soft_wrap
+        );
+        let start = live_input_start_row(&snap).expect("live input");
+        assert!(start < cur.row, "live input spans multiple rows");
+
+        // Click on the first wrap row moves the caret left across the wrap.
+        let click = plan_click_caret(
+            &snap,
+            GridPos {
+                row: start,
+                col: 2,
+            },
+            true,
+            false,
+        );
+        assert!(
+            !click.is_empty(),
+            "click on a non-cursor wrap row must emit arrows"
+        );
+        assert!(
+            click.windows(3).any(|w| w == b"\x1b[D"),
+            "expected left arrows, got {click:?}"
+        );
+
+        // Drag-select across both wrap rows → Delete removes the span.
+        let wrap_sel = Selection {
+            anchor: GridPos {
+                row: start,
+                col: 2,
+            },
+            head: GridPos {
+                row: cur.row,
+                col: cur.col.saturating_sub(1),
+            },
+        };
+        let SelectionEdit::ActiveLine(bytes) =
+            plan_selection_edit(&snap, &wrap_sel, true, false)
+        else {
+            panic!("wrapped live-input selection must delete, not ReadOnly");
+        };
+        assert!(
+            bytes.iter().filter(|&&b| b == 0x7f).count() >= 2,
+            "expected multiple DELs across wraps, got {bytes:?}"
+        );
+
+        // History above the wrap run stays read-only.
+        assert_eq!(
+            plan_selection_edit(&snap, &sel(0, 0, 3), true, false),
+            SelectionEdit::ReadOnly
+        );
+        assert!(plan_click_caret(&snap, GridPos { row: 0, col: 0 }, true, false).is_empty());
+    }
+
+    #[test]
+    fn fr2_dim_fg_makes_faint_greyer_than_typed() {
+        let fg = [0x1c, 0x1b, 0x1b];
+        let bg = [0xff, 0xff, 0xff];
+        let dim = dim_fg(fg, bg);
+        assert!(dim[0] > fg[0] && dim[1] > fg[1] && dim[2] > fg[2]);
+        assert_ne!(dim, fg);
+        // Bold face is orthogonal — dim only changes the RGB.
+        let dark_bg = [0x1e, 0x1e, 0x2e];
+        let bright = [0xcd, 0xd6, 0xf4];
+        let dim_dark = dim_fg(bright, dark_bg);
+        assert!(dim_dark[0] < bright[0]);
+    }
+
+    #[cfg(ghostty_vt)]
+    #[test]
+    fn fr2_native_sgr_faint_sets_cell_flag() {
+        let mut vt = NativeVt::new(40, 6).expect("native open");
+        // Distinct glyphs: faint "XYZ", then reset "abc".
+        vt.write(b"\x1b[2mXYZ\x1b[0mabc");
+        let snap = vt.snapshot();
+        let faint = snap.cells.iter().find(|c| c.contents == "X");
+        let typed = snap.cells.iter().find(|c| c.contents == "a");
+        match (faint, typed) {
+            (Some(f), Some(t)) => {
+                assert!(f.faint, "SGR 2 must set faint on ghostty cells");
+                assert!(!t.faint, "reset cells must not stay faint");
+            }
+            _ => {
+                // Plain-screen fallback: still require the characters.
+                let joined: String = snap.cells.iter().map(|c| c.contents.as_str()).collect();
+                assert!(joined.contains('X') && joined.contains('a'), "{joined:?}");
+            }
+        }
     }
 
     #[test]

@@ -4,11 +4,22 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
-## [0.4.33] - 2026-12-14
+## [0.4.34] - 2026-12-15
+
+### Added
+
+- Terminal: soft-wrapped **live prompt** caret move, multi-row select, and Delete (FR7 extended); **SGR 2 faint** paints dimmer so agent prompt suggestions read as ghost text.
+- Go to File (⌘P): **⌘V paste** into the search field.
+- File tree: **Copy file name** (basename); editor preview right-click **Copy** for the selection.
+- Nested shelves: `shelves/<owner>/<topic>/note.md` (shelf id `owner/topic`); dual-read flat + legacy forever.
+- Pack seeds `shelves/INDEX.md` and `skills/INDEX.md` when missing.
+- Bundled skills **`p-shelves`** (layout / gh-then-git owner) and **`p-setup`** (permissioned pack restructure); **`p-helper`** defers shelf rules to `p-shelves`.
 
 ### Changed
 
-- Landing pill is “A lightweight terminal with a file tree, built for agents”; the previous headline stays as the H1.
+- Landing Shelves copy stresses dynamic / automatic shelves instead of a fixed built-in shelf set.
+
+Pack format: **backward-compatible version 1** — nested `shelves/<owner>/<topic>/` dual-read with flat and legacy layouts.
 
 ## [0.4.32] - 2026-12-14
 

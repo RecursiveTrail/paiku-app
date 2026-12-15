@@ -98,6 +98,80 @@ Body.
     }
   });
 
+  it("dual-reads nested shelves under shelves/owner/topic and skips INDEX.md", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pack-core-nested-"));
+    try {
+      await fs.mkdir(path.join(dir, "shelves", "acme", "preferences"), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(dir, "shelves", "work"), { recursive: true });
+      await fs.mkdir(path.join(dir, "routines"));
+      await fs.writeFile(
+        path.join(dir, "shelves", "acme", "preferences", "nested.md"),
+        `---
+id: note_nested
+title: Nested
+shelf: acme/preferences
+tags: []
+created: 2026-09-04T10:00:00.000Z
+updated: 2026-09-04T10:00:00.000Z
+---
+
+Nested body.
+`
+      );
+      await fs.writeFile(
+        path.join(dir, "shelves", "work", "flat.md"),
+        `---
+id: note_flat
+title: Flat
+shelf: work
+tags: []
+created: 2026-09-04T10:00:00.000Z
+updated: 2026-09-04T10:00:00.000Z
+---
+
+Flat body.
+`
+      );
+      await fs.writeFile(
+        path.join(dir, "routines", "legacy.md"),
+        `---
+id: note_legacy
+title: Legacy
+shelf: routines
+tags: []
+created: 2026-09-04T10:00:00.000Z
+updated: 2026-09-04T10:00:00.000Z
+---
+
+Legacy body.
+`
+      );
+      await fs.writeFile(path.join(dir, "shelves", "INDEX.md"), "# Shelves\n");
+
+      const { notes, shelfDirs, errors } = await loadPackFromDir(dir);
+      expect(errors).toEqual([]);
+      expect(notes.map((n) => n.id).sort()).toEqual([
+        "note_flat",
+        "note_legacy",
+        "note_nested",
+      ]);
+      expect(listShelves(notes)).toEqual([
+        "acme/preferences",
+        "routines",
+        "work",
+      ]);
+      expect(shelfDirs).toContain("acme/preferences");
+      expect(shelfDirs).not.toContain("INDEX");
+      expect(
+        notes.find((n) => n.id === "note_nested")?.path
+      ).toBe("shelves/acme/preferences/nested.md");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("records an unreadable shelf entry and continues loading other shelves", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pack-core-shelf-"));
     try {

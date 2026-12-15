@@ -9,18 +9,24 @@ Canonical Paiku pack layout puts shelf notes under `shelves/` and agent skills u
 ```text
 Paiku/
 ├── shelves/
+│   ├── INDEX.md
 │   ├── preferences/
 │   │   └── prefer-short-answers.md
-│   ├── routines/
-│   │   └── morning-routine.md
+│   ├── acme/
+│   │   └── preferences/
+│   │       └── prefer-short-answers.md
 │   └── ...
 ├── skills/
+│   ├── INDEX.md
 │   └── p-helper/
 │       └── SKILL.md
 └── _meta/
     ├── manifest.json
-    └── default-skills.json
+    ├── default-skills.json
+    └── owner-slug.txt          # optional once-chosen personal owner
 ```
+
+Notes may be **flat** (`shelves/<topic>/<note>.md`, shelf id `topic`) or **nested by owner** (`shelves/<owner>/<topic>/<note>.md`, shelf id `owner/topic`). New product writes prefer nested when an owner is known (Open Terminal Folder remote via `gh` then `git`, else a once-chosen personal slug in `_meta/owner-slug.txt`). Owner/topic folders are created **on save**, not merely because a Terminal folder was opened. `shelves/INDEX.md` and `skills/INDEX.md` are human/agent browse TOCs created on `ensure_pack_layout` when missing — they are **not** shelves or skills.
 
 Legacy top-level shelf directories (for example `personal-os/preferences/prefer-short-answers.md`) remain readable as a backward-compatible version 1 layout:
 
@@ -42,8 +48,8 @@ personal-os/
     └── manifest.json
 ```
 
-- **Paiku host / HTTP / `personal-os-mcp`:** Dual-reads the union of `shelves/<shelf>/*.md` and legacy top-level `<shelf>/*.md` (ignoring `_meta`, `skills`, `shelves`, and dot-prefixed directories). If the same note `id` appears in both places, the `shelves/` entry wins. New notes written by the host or API land under `shelves/<shelf>/`.
-- **Node loader (`@personal-os/pack-core` / Capture export-import):** Scans immediate, non-hidden top-level directories other than `_meta` (follow-up: update Capture zip export/import when moving browser-exported packs to `shelves/` by default). Note paths use forward slashes and are relative to the pack root.
+- **Paiku host / HTTP / `personal-os-mcp`:** Dual-reads forever the union of nested `shelves/<owner>/<topic>/*.md`, flat `shelves/<shelf>/*.md`, and legacy top-level `<shelf>/*.md` (ignoring `_meta`, `skills`, `shelves`, `INDEX.md`, and dot-prefixed directories). If the same note `id` appears in both legacy and `shelves/`, the `shelves/` entry wins. New notes written by the host or API land under `shelves/<shelf>/` (including nested ids such as `acme/preferences` → `shelves/acme/preferences/`).
+- **Node loader (`@personal-os/pack-core` / Capture MCP path):** Dual-reads the same three layouts. Capture zip export/import may still emit legacy top-level paths for browser packs. Note paths use forward slashes and are relative to the pack root.
 
 ## Note contract
 
@@ -53,7 +59,7 @@ Every note is UTF-8 Markdown with YAML frontmatter followed by a prose body.
 | --- | --- | --- |
 | `id` | string | Required, non-empty, and stable for the note's lifetime. Capture generates `note_` plus 12 UUID-derived hex characters. IDs should be unique in a pack. |
 | `title` | string | Required and non-empty. A short human- and agent-readable label. |
-| `shelf` | string | Required and non-empty. Must match the note's parent directory for a valid pack. The current loader trusts this field and does not reject a mismatch. |
+| `shelf` | string | Required and non-empty. Flat id (`preferences`) or nested `owner/topic` (exactly one `/`). Must match the note's parent directory for a valid pack. The current loader trusts this field and does not reject a mismatch. Reserved: `_meta`, `skills`, `shelves`; `INDEX` is not a shelf. |
 | `tags` | string array | Optional when hand-authoring; missing becomes `[]`, and a scalar is normalized to a one-item array. Serialization always writes an array. |
 | `created` | string | Required, non-empty ISO 8601 timestamp. |
 | `updated` | string | Required, non-empty ISO 8601 timestamp; change it whenever note content or metadata changes. |
@@ -123,20 +129,20 @@ Each shelf has a `slug`, `name`, `description`, a `color` written as `#` plus si
 
 ## Adding a custom shelf
 
-1. Choose a lowercase, filesystem-safe name such as `reading-notes`; do not use `_meta`, `skills`, `shelves`, a dot-prefixed name, or a slash.
-2. Create `<pack>/shelves/reading-notes/` (legacy top-level `<pack>/reading-notes/` also remains readable).
-3. Place `.md` notes directly inside it and set each note's `shelf: reading-notes`.
+1. Choose a lowercase, filesystem-safe **flat** name such as `reading-notes`, or a nested id `owner/topic` (exactly one `/`). Do not use `_meta`, `skills`, `shelves`, `INDEX`, a dot-prefixed segment, or more than one slash.
+2. Create `<pack>/shelves/reading-notes/` or `<pack>/shelves/<owner>/<topic>/` (legacy top-level `<pack>/reading-notes/` also remains readable).
+3. Place `.md` notes directly inside it and set each note's `shelf:` to the matching id.
 4. Add matching entries to `_meta/manifest.json` if hand-authoring. Capture exports regenerate the manifest.
 5. Validate by starting the context server and checking `list_shelves` or `GET /shelves`.
 
-The loader supports custom shelves without code changes. The capture desk can also create a custom shelf in the browser. That shelf's slug is the note `shelf` value. Its description and color stay in browser storage and are exported only in the optional `_meta/shelves.json`, not in the notes. Adding a new built-in shelf still follows [development.md](development.md#add-a-default-shelf).
+Agents should follow pack skills **`p-shelves`** (layout + owner resolution via `gh` then `git`) and **`p-setup`** (permissioned restructure). The loader supports custom shelves without code changes. The capture desk can also create a custom shelf in the browser. That shelf's slug is the note `shelf` value. Its description and color stay in browser storage and are exported only in the optional `_meta/shelves.json`, not in the notes. Adding a new built-in shelf still follows [development.md](development.md#add-a-default-shelf).
 
 ## Versioning and compatibility
 
 The manifest `version` identifies the pack contract, not an application release.
 
 - Keep `version: 1` for additive custom shelves, new notes, reordered manifest entries, new tags, changed bodies, or optional metadata that version 1 readers can safely ignore.
-- Keep `version: 1` for the backward-compatible `shelves/` addition: `shelves/<shelf>/<note>.md` is preferred for new writes, while legacy top-level `<shelf>/<note>.md` remains dual-read by Paiku host/MCP/HTTP without a breaking version bump.
+- Keep `version: 1` for the backward-compatible `shelves/` addition: nested `shelves/<owner>/<topic>/<note>.md` and flat `shelves/<shelf>/<note>.md` are preferred for new writes, while legacy top-level `<shelf>/<note>.md` remains dual-read forever by Paiku host/MCP/HTTP/pack-core without a breaking version bump. `INDEX.md` under `shelves/` and `skills/` is additive metadata.
 - Keep `version: 1` for the backward-compatible `skills/` addition: folder skills (`skills/<slug>/SKILL.md`, plus optional co-located docs such as `kb/`) are preferred, while legacy flat `skills/<slug>.md` files remain readable without a breaking version bump.
 - Keep stable IDs when renaming, moving, or editing a note; update `path`, `shelf`, `title`, and `updated` in the manifest as applicable.
 - Bump the version only for a breaking contract change, such as removing or changing the meaning/type of a required field, changing path/layout rules, or requiring readers to interpret note bodies differently.

@@ -210,11 +210,18 @@ mod tests {
                         .file_name()
                         .is_some_and(|name| name.to_string_lossy().starts_with("._"))
                 {
-                    let raw = std::fs::read_to_string(&path).expect("fixture note");
                     let relative = path
                         .strip_prefix(root)
                         .expect("relative fixture path")
                         .to_string_lossy();
+                    // Skills and INDEX TOCs are not notes.
+                    if relative.starts_with("skills/")
+                        || relative.ends_with("/INDEX.md")
+                        || relative == "INDEX.md"
+                    {
+                        continue;
+                    }
+                    let raw = std::fs::read_to_string(&path).expect("fixture note");
                     let note = parse_note(&raw, &relative).expect("parse fixture note");
                     let again = parse_note(&serialize_note(&note), &note.path)
                         .expect("parse serialized fixture note");

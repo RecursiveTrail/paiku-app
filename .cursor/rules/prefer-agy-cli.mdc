@@ -1,0 +1,10 @@
+---
+description: Prefer Antigravity (agy) CLI for small straightforward tasks to cut token cost
+alwaysApply: true
+---
+
+# Prefer agy for small tasks
+
+When a task is **small and straightforward** (single-file edit, quick lookup, simple shell, narrow fix), prefer **Antigravity (`agy`)** at `~/.local/bin/agy` instead of a full agent turn.
+
+Keep Composer/Grok for ambiguous, multi-file, product, pipeline (p-ceo / p-pm), or high-judgment work.

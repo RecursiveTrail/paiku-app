@@ -12,9 +12,22 @@ use thiserror::Error;
 const META_DIR: &str = "_meta";
 const SKILLS_DIR: &str = "skills";
 const SHELVES_DIR: &str = "shelves";
+const INDEX_FILE: &str = "INDEX.md";
 
 fn is_reserved_shelf(name: &str) -> bool {
     name == META_DIR || name == SKILLS_DIR || name == SHELVES_DIR
+}
+
+fn is_index_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("INDEX") || name.eq_ignore_ascii_case(INDEX_FILE)
+}
+
+fn validate_shelf_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && !is_reserved_shelf(segment)
+        && !is_index_name(segment)
+        && !segment.contains(['/', '\\', '\0'])
 }
 
 #[derive(Debug, Error)]
@@ -61,12 +74,20 @@ fn now_iso() -> String {
 }
 
 fn validate_shelf(shelf: &str) -> Result<()> {
-    let bad = shelf.trim().is_empty()
-        || shelf != shelf.trim()
-        || shelf.starts_with('.')
-        || is_reserved_shelf(shelf)
-        || shelf.contains(['/', '\\', '\0']);
-    if bad {
+    if shelf.trim().is_empty() || shelf != shelf.trim() || shelf.contains(['\\', '\0']) {
+        return Err(StoreError::InvalidInput(format!(
+            "invalid shelf: {shelf:?}"
+        )));
+    }
+    if let Some((owner, topic)) = shelf.split_once('/') {
+        if topic.contains('/') || !validate_shelf_segment(owner) || !validate_shelf_segment(topic) {
+            return Err(StoreError::InvalidInput(format!(
+                "invalid shelf: {shelf:?}"
+            )));
+        }
+        return Ok(());
+    }
+    if !validate_shelf_segment(shelf) {
         return Err(StoreError::InvalidInput(format!(
             "invalid shelf: {shelf:?}"
         )));
@@ -106,7 +127,7 @@ fn scan_shelf_dir(
     }
 }
 
-/// Dual-read `pack_root`: legacy top-level `<shelf>/<note>.md` + canonical `shelves/<shelf>/<note>.md`.
+/// Dual-read: legacy top-level + flat `shelves/<shelf>/` + nested `shelves/<owner>/<topic>/`.
 fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     let entries = std::fs::read_dir(pack_root)
         .map_err(|e| StoreError::PackUnreadable(format!("{} ({e})", pack_root.display())))?;
@@ -114,7 +135,7 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || is_reserved_shelf(&name) {
+        if name.starts_with('.') || is_reserved_shelf(&name) || is_index_name(&name) {
             continue;
         }
         let shelf_path = entry.path();
@@ -128,7 +149,7 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
         if let Ok(shelf_entries) = std::fs::read_dir(&shelves_root) {
             for entry in shelf_entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || is_reserved_shelf(&name) {
+                if name.starts_with('.') || is_reserved_shelf(&name) || is_index_name(&name) {
                     continue;
                 }
                 let shelf_path = entry.path();
@@ -137,6 +158,25 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
                 }
                 let rel_prefix = format!("{SHELVES_DIR}/{name}");
                 scan_shelf_dir(&shelf_path, &rel_prefix, &rel_prefix, &mut notes);
+                if let Ok(nested) = std::fs::read_dir(&shelf_path) {
+                    for nested_entry in nested.flatten() {
+                        let topic = nested_entry.file_name().to_string_lossy().into_owned();
+                        if topic.starts_with('.')
+                            || is_reserved_shelf(&topic)
+                            || is_index_name(&topic)
+                            || !nested_entry.path().is_dir()
+                        {
+                            continue;
+                        }
+                        let nested_rel = format!("{SHELVES_DIR}/{name}/{topic}");
+                        scan_shelf_dir(
+                            &nested_entry.path(),
+                            &nested_rel,
+                            &nested_rel,
+                            &mut notes,
+                        );
+                    }
+                }
             }
         }
     }
@@ -466,9 +506,22 @@ mod tests {
     fn rejects_bad_shelf_and_empty_title() {
         let (_dir, pack) = empty_pack();
         let mut store = Store::load(pack).unwrap();
-        for shelf in ["../x", "a/b", "", "_meta", "skills", ".hidden", "/abs"] {
+        for shelf in [
+            "../x",
+            "a/b/c",
+            "owner/",
+            "/topic",
+            "INDEX",
+            "",
+            "_meta",
+            "skills",
+            "shelves",
+            ".hidden",
+            "/abs",
+        ] {
             assert!(store.upsert_note(input("T", shelf)).is_err(), "{shelf}");
         }
+        assert!(store.upsert_note(input("Nested", "acme/preferences")).is_ok());
         assert!(store.upsert_note(input("  ", "preferences")).is_err());
     }
 

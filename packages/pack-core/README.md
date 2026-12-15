@@ -40,8 +40,8 @@ import { parseNoteMarkdown } from "@personal-os/pack-core/parse";
 
 Re-exports the browser-safe entry point and parser, and additionally exports:
 
-- `loadPackFromDir(packDir)` — scans immediate shelf directories, parses direct `.md` children, skips `_meta` and dot-prefixed directories, and returns `{ notes, shelfDirs, errors }`. Empty shelf directories are included in `shelfDirs`.
-- `listShelfDirs(packDir)` — returns sorted immediate shelf directory names.
+- `loadPackFromDir(packDir)` — dual-reads legacy top-level `<shelf>/*.md`, flat `shelves/<shelf>/*.md`, and nested `shelves/<owner>/<topic>/*.md` (shelf id `owner/topic`); skips `_meta` / `skills` / `shelves` / `INDEX.md` / `._*` junk; prefers `shelves/` on duplicate `id`. Returns `{ notes, shelfDirs, errors }`. Empty on-disk shelf dirs are included in `shelfDirs`.
+- `listShelfDirs(packDir)` — returns sorted immediate legacy shelf directory names (not nested).
 - `listShelves(notes, shelfDirs?)` — returns unique shelf values sorted alphabetically. When `shelfDirs` is provided, empty on-disk shelves are included too.
 
 ```ts

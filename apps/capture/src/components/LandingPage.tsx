@@ -14,46 +14,24 @@ const BUNDLED_SKILLS = [
   ["p-dev", "Builds the feature the requirements describe"],
   ["p-qa", "Checks the feature against the requirements and blocks a false done"],
   ["p-helper", "Saves research and the notes the team should remember"],
+  ["p-shelves", "Creates and nests shelves by org or user and topic"],
+  ["p-setup", "Turns a messy Markdown folder into a Paiku pack (with your permission)"],
   ["p-writing-skill", "Writes or edits a skill"],
   ["p-feature-skill", "Keeps research and decisions for one feature"],
 ] as const;
 
-const SHELVES = [
+const SHELF_NEST_EXAMPLES = [
   {
-    id: "preferences",
-    icon: "tune",
-    desc: "Stores your coding style, editor habits, naming conventions, and formatting rules so you never repeat them in a fresh prompt.",
-    files: "code-style.md · git-commits.md · review-checklist.md",
+    path: "shelves/recursivetrail/preferences/",
+    blurb: "Org or user owner from the repo you have open — topics nest underneath.",
   },
   {
-    id: "routines",
-    icon: "repeat",
-    desc: "Captures recurring workflows like morning triage, release checklists, and end-of-day handoffs that agents can run on cue.",
-    files: "morning-triage.md · release-day.md · weekly-review.md",
+    path: "shelves/acme/work/",
+    blurb: "Project context stays scoped so agents do not mix company A with company B.",
   },
   {
-    id: "ai-collaboration",
-    icon: "hub",
-    desc: "Defines boundaries and collaboration norms for the agents working in your repositories.",
-    files: "guardrails.md · test-policy.md · handoff-format.md",
-  },
-  {
-    id: "goals",
-    icon: "flag",
-    desc: "Keeps current milestones and active priorities visible so every agent aligns suggestions with what you are actually shipping.",
-    files: "q4-roadmap.md · launch-targets.md",
-  },
-  {
-    id: "work",
-    icon: "work_outline",
-    desc: "Holds architecture notes, service maps, and team decisions in plain Markdown right beside your active codebases.",
-    files: "architecture.md · deploy-notes.md · incidents.md",
-  },
-  {
-    id: "personal",
-    icon: "person_outline",
-    desc: "Private local notes for side projects, reading lists, and personal reminders, stored only on your machine.",
-    files: "side-projects.md · reading-list.md",
+    path: "shelves/INDEX.md",
+    blurb: "A short TOC for humans and agents — shelves grow as you save, not as a fixed product grid.",
   },
 ] as const;
 
@@ -237,7 +215,6 @@ export function LandingPage({
   const [deskRoute, setDeskRoute] = useState<DeskRoute>("terminal");
   const [openFileId, setOpenFileId] = useState<string | null>(null);
   const [deskCopied, setDeskCopied] = useState<null | "prompt" | "json">(null);
-  const [shelfId, setShelfId] = useState<(typeof SHELVES)[number]["id"]>("preferences");
 
   useEffect(() => {
     if (!copied) return;
@@ -293,7 +270,6 @@ export function LandingPage({
         ? BUNDLED_SKILLS.map(([slug]) => ({ id: slug, label: slug }))
         : TERMINAL_FILES;
   const openFile = deskFiles.find((item) => item.id === openFileId) ?? null;
-  const shelf = SHELVES.find((item) => item.id === shelfId) ?? SHELVES[0];
 
   return (
     <div className="landing">
@@ -600,34 +576,24 @@ export function LandingPage({
                 the folder to share with your team or another computer.
               </p>
               <p>
-                Notes land there when something should stick. Agents write Markdown into the right
-                shelf—or ask one to follow <code>p-helper</code> and remember this / save that to
-                shelves.
+                Shelves form around how you work: org or user owners with topics underneath
+                (<code>shelves/&lt;owner&gt;/&lt;topic&gt;/</code>), created when something should
+                stick—not a fixed built-in grid. Ask an agent to follow <code>p-helper</code> to
+                save knowledge, <code>p-shelves</code> for layout and nesting, or{" "}
+                <code>p-setup</code> to turn a messy Markdown dump into a Paiku pack (with your
+                permission).
               </p>
             </div>
             <div className="landingShelfGrid">
-              <div className="landingShelfButtons">
-                {SHELVES.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="landingShelf"
-                    aria-pressed={item.id === shelf.id}
-                    onClick={() => setShelfId(item.id)}
-                  >
-                    <Icon name={item.icon} />
-                    <span>{item.id}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="landingShelfPreview">
-                <div className="landingShelfPreviewHead">
-                  <code>~/Paiku/shelves/{shelf.id}/</code>
-                  <span>Shared across all agents</span>
+              {SHELF_NEST_EXAMPLES.map((item) => (
+                <div key={item.path} className="landingShelfPreview">
+                  <div className="landingShelfPreviewHead">
+                    <code>~/Paiku/{item.path}</code>
+                    <span>Grows with your work</span>
+                  </div>
+                  <p>{item.blurb}</p>
                 </div>
-                <p>{shelf.desc}</p>
-                <code className="landingShelfFiles">{shelf.files}</code>
-              </div>
+              ))}
             </div>
           </div>
         </section>
@@ -635,7 +601,7 @@ export function LandingPage({
         <section id="skills" className="landingWrap landingSkillsSection">
           <div className="landingSectionHead">
             <h2>
-              Bundled skills <span className="landingCount">8</span>
+              Bundled skills <span className="landingCount">10</span>
             </h2>
             <p>
               Seeded once. Change or delete them. Ask an agent to follow <code>p-ceo</code> (or
@@ -650,7 +616,8 @@ export function LandingPage({
             <p>
               <code>p-ceo</code> clarifies if needed, splits the work, then{" "}
               <code>p-pm</code> / <code>p-dev</code> / <code>p-qa</code> ship each piece.{" "}
-              <code>p-helper</code> remembers decisions for next time.
+              <code>p-helper</code> remembers decisions; <code>p-shelves</code> keeps notes nested
+              by owner when you work across orgs.
             </p>
           </div>
           <ul className="landingSkills">

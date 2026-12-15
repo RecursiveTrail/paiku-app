@@ -9,6 +9,7 @@ pub mod fs_write;
 pub mod http;
 pub mod markdown_preview;
 pub mod mcp_connect;
+pub mod owner_resolve;
 pub mod pack;
 pub mod paiku_config;
 pub mod preview_highlight;
@@ -39,14 +40,18 @@ pub fn default_pack_dir() -> Result<PathBuf, String> {
     paiku_config::default_pack_dir()
 }
 
-/// Create the pack root, canonical `shelves/`, `_meta/`, and seed default `p-*` skills
-/// (seed errors are non-fatal).
+/// Create the pack root, canonical `shelves/`, `skills/`, `_meta/`, seed default `p-*`
+/// skills (seed errors are non-fatal), and write `shelves/INDEX.md` + `skills/INDEX.md`
+/// when missing (never overwrite user-edited indexes).
 pub fn ensure_pack_layout(pack: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(pack)?;
     std::fs::create_dir_all(pack.join(store::SHELVES_DIR))?;
     std::fs::create_dir_all(pack.join("_meta"))?;
     if let Err(err) = SkillsStore::new(pack.to_path_buf()).ensure_skills_dir() {
         eprintln!("paiku pack step=ensure_skills_fail err={err}");
+    }
+    if let Err(err) = owner_resolve::ensure_index_files(pack) {
+        eprintln!("paiku pack step=ensure_index_fail err={err}");
     }
     Ok(())
 }
@@ -361,6 +366,8 @@ mod tests {
         assert!(pack.join("shelves").is_dir());
         assert!(pack.join("_meta").is_dir());
         assert!(pack.join("skills").is_dir());
+        assert!(pack.join("shelves/INDEX.md").is_file());
+        assert!(pack.join("skills/INDEX.md").is_file());
         for slug in [
             "p-writing-skill",
             "p-helper",
@@ -370,6 +377,8 @@ mod tests {
             "p-pm",
             "p-dev",
             "p-qa",
+            "p-shelves",
+            "p-setup",
         ] {
             assert!(
                 pack.join("skills").join(slug).join("SKILL.md").is_file(),
@@ -377,7 +386,7 @@ mod tests {
             );
         }
         ensure_pack_layout(&pack).unwrap();
-        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 8);
+        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 10);
     }
 
     #[tokio::test]
@@ -405,7 +414,7 @@ mod tests {
         assert!(pack.join("skills/p-ceo/SKILL.md").is_file());
         assert!(pack.join("skills/p-grill/SKILL.md").is_file());
         assert!(pack.join("_meta").is_dir());
-        assert_eq!(host.list_skills().unwrap().len(), 8);
+        assert_eq!(host.list_skills().unwrap().len(), 10);
     }
 
     #[tokio::test]
@@ -437,6 +446,8 @@ mod tests {
         assert!(titles.contains(&"p-pm"), "{titles:?}");
         assert!(titles.contains(&"p-dev"), "{titles:?}");
         assert!(titles.contains(&"p-qa"), "{titles:?}");
+        assert!(titles.contains(&"p-shelves"), "{titles:?}");
+        assert!(titles.contains(&"p-setup"), "{titles:?}");
         // Existing user p-helper is untouched.
         assert_eq!(
             std::fs::read_to_string(pack2.join("skills/p-helper/SKILL.md")).unwrap(),

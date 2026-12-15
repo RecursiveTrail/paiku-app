@@ -565,6 +565,15 @@ impl TerminalController {
             self.preview_menu.removeItemAtIndex(0);
         }
         unsafe {
+            let copy_sel = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Copy"),
+                Some(sel!(termPreviewCopySelection:)),
+                &NSString::from_str(""),
+            );
+            copy_sel.setTarget(Some(target));
+            self.preview_menu.addItem(&copy_sel);
+
             let add = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
                 &NSString::from_str("Add to Terminal"),
@@ -2374,6 +2383,42 @@ impl TerminalController {
             return;
         };
         self.copy_rel_text(&rel, absolute);
+    }
+
+    /// Tree context: basename only (`README.md`), not a path.
+    pub fn copy_selected_file_name(&self) {
+        let Some((rel, _)) = self
+            .file_tree
+            .context_target()
+            .or_else(|| self.selected_rel.clone().map(|r| (r, false)))
+        else {
+            return;
+        };
+        let rel = rel.replace('\\', "/");
+        let name = std::path::Path::new(&rel)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel.as_str());
+        let _ = clipboard::write_text(name.to_string());
+    }
+
+    /// Editor preview: copy the current text selection (⌘C / right-click Copy).
+    pub fn preview_copy_selection(&self) -> bool {
+        let range = self.preview.selectedRange();
+        if range.length == 0 {
+            return false;
+        }
+        let text = self.preview.string().to_string();
+        let start = range.location as usize;
+        let end = (range.location + range.length) as usize;
+        let selected = text
+            .get(start.min(text.len())..end.min(text.len()))
+            .unwrap_or("");
+        if selected.is_empty() {
+            return false;
+        }
+        let _ = clipboard::write_text(selected.to_string());
+        true
     }
 
     /// Preview-tab menu: the tab under the pointer (already focused), not the outline click.

@@ -523,11 +523,11 @@ mod tests {
         std::fs::write(collide.join("demo-skill"), "nope").unwrap();
 
         let dirs = vec![claude.clone(), cursor.clone(), collide.clone()];
-        // 8 default p-* folders + demo-skill folder + legacy-flat.md = 10 skills × 3 dirs = 30;
+        // 10 default p-* folders + demo-skill folder + legacy-flat.md = 12 skills × 3 dirs = 36;
         // collide blocks `demo-skill` in `.agents/skills`.
         let r1 = auto_link_pack_skills(&pack, &store, &dirs, &config);
-        assert_eq!(r1.skill_count, 10);
-        assert_eq!(r1.linked, 29);
+        assert_eq!(r1.skill_count, 12);
+        assert_eq!(r1.linked, 35);
         assert_eq!(r1.skipped, 1);
         assert!(!r1.is_healthy());
         assert_eq!(r1.issues.len(), 1);
@@ -556,7 +556,7 @@ mod tests {
             .is_symlink());
 
         let r2 = auto_link_pack_skills(&pack, &store, &dirs, &config);
-        assert_eq!(r2.linked, 29);
+        assert_eq!(r2.linked, 35);
         assert!(claude
             .join("demo-skill")
             .symlink_metadata()
@@ -567,7 +567,7 @@ mod tests {
         // Clear collision → healthy report.
         std::fs::remove_file(collide.join("demo-skill")).unwrap();
         let r3 = auto_link_pack_skills(&pack, &store, &dirs, &config);
-        assert_eq!(r3.linked, 30);
+        assert_eq!(r3.linked, 36);
         assert!(r3.is_healthy());
         assert!(r3.combined_command().is_empty());
         let _ = id;

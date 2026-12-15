@@ -120,11 +120,15 @@ describe("landing page", () => {
     expect(container.textContent).toContain("Remember what sticks");
     expect(container.textContent).toContain("Work beside your files");
     expect(container.textContent).toContain("Agents don’t share memory");
-    expect(container.textContent).toContain("save that to shelves");
+    expect(container.textContent).toContain("not a fixed built-in grid");
     expect(container.textContent).toContain("p-helper");
-    expect(container.textContent).toContain("preferences");
+    expect(container.textContent).toContain("p-shelves");
+    expect(container.textContent).toContain("p-setup");
+    expect(container.textContent).toContain("shelves/recursivetrail/preferences/");
     expect(container.textContent).toContain("p-ceo");
     expect(container.textContent).toContain("p-feature-skill");
+    expect(container.textContent).toContain("Bundled skills");
+    expect(container.querySelector(".landingCount")?.textContent).toBe("10");
     expect(container.textContent).toContain("Optional search tools");
     expect(container.textContent).toContain("leave it off");
     expect(container.textContent).not.toContain("Search on");

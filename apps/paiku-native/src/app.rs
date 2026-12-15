@@ -845,6 +845,12 @@ define_class!(
                 t.copy_selected_path(false);
             }
         }
+        #[unsafe(method(termTreeCopyName:))]
+        fn term_tree_copy_name(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.copy_selected_file_name();
+            }
+        }
         #[unsafe(method(termTreeReveal:))]
         fn term_tree_reveal(&self, _sender: Option<&AnyObject>) {
             if let Some(t) = self.ivars().terminal.borrow().as_ref() {
@@ -956,6 +962,12 @@ define_class!(
         fn term_preview_copy(&self, _sender: Option<&AnyObject>) {
             if let Some(t) = self.ivars().terminal.borrow().as_ref() {
                 t.preview_copy_ref();
+            }
+        }
+        #[unsafe(method(termPreviewCopySelection:))]
+        fn term_preview_copy_selection(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                let _ = t.preview_copy_selection();
             }
         }
         #[unsafe(method(prefsSave:))]

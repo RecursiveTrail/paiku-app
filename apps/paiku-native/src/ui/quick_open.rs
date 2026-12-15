@@ -583,6 +583,42 @@ impl QuickOpenController {
         }
     }
 
+    /// Insert clipboard text into the search field and refilter (FR3).
+    fn paste_into_search(&self) {
+        let Ok(raw) = paiku_host::clipboard::read_text() else {
+            return;
+        };
+        // Single-line field: first line only, strip C0 controls except tab→space.
+        let paste: String = raw
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if paste.is_empty() {
+            return;
+        }
+        unsafe {
+            // Prefer the field editor so caret/selection stay correct.
+            let editor: Option<Retained<NSTextView>> = msg_send![
+                &*self.panel,
+                fieldEditor: true,
+                forObject: Some(&*self.search)
+            ];
+            if let Some(ed) = editor {
+                let ns = NSString::from_str(&paste);
+                let _: () = msg_send![&*ed, insertText: &*ns];
+            } else {
+                let cur = self.search.stringValue().to_string();
+                self.search
+                    .setStringValue(&NSString::from_str(&format!("{cur}{paste}")));
+            }
+        }
+        self.refilter();
+    }
+
     fn set_mode(&self, mode: SearchMode) {
         if self.mode.get() == mode {
             return;
@@ -1140,7 +1176,19 @@ impl QuickOpenController {
                         .map(|s| s.to_string())
                         .unwrap_or_default();
                     let flags = ev.modifierFlags();
-                    // Leave Cmd chords alone (incl. Cmd+V paste into the search field).
+                    // ⌘V must paste into the search field (field-editor / menu paste
+                    // often misses a floating child NSPanel). Other Cmd chords pass.
+                    if flags.contains(NSEventModifierFlags::Command)
+                        && !flags.contains(NSEventModifierFlags::Control)
+                        && !flags.contains(NSEventModifierFlags::Shift)
+                    {
+                        let ch = key.to_lowercase();
+                        if ch == "v" {
+                            (*ctrl).paste_into_search();
+                            return std::ptr::null_mut();
+                        }
+                        return event.as_ptr();
+                    }
                     if flags.contains(NSEventModifierFlags::Command) {
                         return event.as_ptr();
                     }

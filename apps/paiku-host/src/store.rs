@@ -12,9 +12,24 @@ use thiserror::Error;
 const META_DIR: &str = "_meta";
 const SKILLS_DIR: &str = "skills";
 pub const SHELVES_DIR: &str = "shelves";
+/// Browse TOC at `shelves/INDEX.md` / `skills/INDEX.md` — not a shelf or skill.
+pub const INDEX_FILE: &str = "INDEX.md";
 
 fn is_reserved_shelf(name: &str) -> bool {
     name == META_DIR || name == SKILLS_DIR || name == SHELVES_DIR
+}
+
+fn is_index_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("INDEX") || name.eq_ignore_ascii_case(INDEX_FILE)
+}
+
+/// Validate a shelf segment (owner or topic): non-empty, no dots/slashes/reserved.
+fn validate_shelf_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && !is_reserved_shelf(segment)
+        && !is_index_name(segment)
+        && !segment.contains(['/', '\\', '\0'])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,13 +136,22 @@ fn now_iso() -> String {
         .to_string()
 }
 
+/// Flat `topic` or nested `owner/topic` (exactly one `/`). INDEX and reserved names are invalid.
 fn validate_shelf(shelf: &str) -> Result<()> {
-    let bad = shelf.trim().is_empty()
-        || shelf != shelf.trim()
-        || shelf.starts_with('.')
-        || is_reserved_shelf(shelf)
-        || shelf.contains(['/', '\\', '\0']);
-    if bad {
+    if shelf.trim().is_empty() || shelf != shelf.trim() || shelf.contains(['\\', '\0']) {
+        return Err(StoreError::InvalidInput(format!(
+            "invalid shelf: {shelf:?}"
+        )));
+    }
+    if let Some((owner, topic)) = shelf.split_once('/') {
+        if topic.contains('/') || !validate_shelf_segment(owner) || !validate_shelf_segment(topic) {
+            return Err(StoreError::InvalidInput(format!(
+                "invalid shelf: {shelf:?}"
+            )));
+        }
+        return Ok(());
+    }
+    if !validate_shelf_segment(shelf) {
         return Err(StoreError::InvalidInput(format!(
             "invalid shelf: {shelf:?}"
         )));
@@ -169,8 +193,10 @@ fn scan_shelf_dir(
 
 /// Dual-read `pack_root`:
 /// 1. Legacy top-level `<shelf>/<note>.md` (non-hidden, non-reserved directories)
-/// 2. Canonical `shelves/<shelf>/<note>.md` (preferred if the same `id` appears in both)
-/// Shelves appear only when they contain at least one parseable note.
+/// 2. Flat `shelves/<shelf>/<note>.md`
+/// 3. Nested `shelves/<owner>/<topic>/<note>.md` (shelf id `owner/topic`)
+/// Prefer `shelves/` when the same `id` appears in both legacy and canonical paths.
+/// `INDEX.md` is never a shelf. Shelves appear only when they contain ≥1 parseable note.
 fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     let entries = std::fs::read_dir(pack_root)
         .map_err(|e| StoreError::PackUnreadable(format!("{} ({e})", pack_root.display())))?;
@@ -178,7 +204,7 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || is_reserved_shelf(&name) {
+        if name.starts_with('.') || is_reserved_shelf(&name) || is_index_name(&name) {
             continue;
         }
         let shelf_path = entry.path();
@@ -193,7 +219,7 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
         if let Ok(shelf_entries) = std::fs::read_dir(&shelves_root) {
             for entry in shelf_entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || is_reserved_shelf(&name) {
+                if name.starts_with('.') || is_reserved_shelf(&name) || is_index_name(&name) {
                     continue;
                 }
                 let shelf_path = entry.path();
@@ -201,7 +227,28 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
                     continue;
                 }
                 let rel_prefix = format!("{SHELVES_DIR}/{name}");
+                // Flat notes directly under shelves/<name>/
                 scan_shelf_dir(&shelf_path, &rel_prefix, &rel_prefix, &mut notes);
+                // Nested owner/topic: shelves/<owner>/<topic>/*.md
+                if let Ok(nested) = std::fs::read_dir(&shelf_path) {
+                    for nested_entry in nested.flatten() {
+                        let topic = nested_entry.file_name().to_string_lossy().into_owned();
+                        if topic.starts_with('.')
+                            || is_reserved_shelf(&topic)
+                            || is_index_name(&topic)
+                            || !nested_entry.path().is_dir()
+                        {
+                            continue;
+                        }
+                        let nested_rel = format!("{SHELVES_DIR}/{name}/{topic}");
+                        scan_shelf_dir(
+                            &nested_entry.path(),
+                            &nested_rel,
+                            &nested_rel,
+                            &mut notes,
+                        );
+                    }
+                }
             }
         }
     }
@@ -552,17 +599,117 @@ mod tests {
         let mut store = Store::load(pack).unwrap();
         for shelf in [
             "../x",
-            "a/b",
+            "a/b/c",
+            "owner/",
+            "/topic",
+            "acme/_meta",
+            "INDEX",
+            "acme/INDEX",
             "",
             "_meta",
             "skills",
             "shelves",
             ".hidden",
             "/abs",
+            r"a\b",
         ] {
             assert!(store.upsert_note(input("T", shelf)).is_err(), "{shelf}");
         }
         assert!(store.upsert_note(input("  ", "preferences")).is_err());
+    }
+
+    #[test]
+    fn nested_shelf_write_read_list_and_search() {
+        let (_dir, pack) = empty_pack();
+        let mut store = Store::load(pack.clone()).unwrap();
+        let note = store
+            .upsert_note(input("Foo", "acme/preferences"))
+            .unwrap();
+        assert_eq!(note.shelf, "acme/preferences");
+        assert_eq!(note.path, "shelves/acme/preferences/foo.md");
+        assert!(pack.join(&note.path).is_file());
+        assert!(store
+            .list_shelves()
+            .contains(&"acme/preferences".to_string()));
+        assert_eq!(store.get_note(&note.id).unwrap().path, note.path);
+        assert_eq!(
+            store.get_note("shelves/acme/preferences/foo.md").unwrap().id,
+            note.id
+        );
+        assert_eq!(
+            store.search("Foo", Some("acme/preferences"))[0].id,
+            note.id
+        );
+
+        // Flat dual-read forever
+        let flat = store.upsert_note(input("Bar", "preferences")).unwrap();
+        assert_eq!(flat.path, "shelves/preferences/bar.md");
+        let shelves = store.list_shelves();
+        assert!(shelves.contains(&"preferences".to_string()));
+        assert!(shelves.contains(&"acme/preferences".to_string()));
+
+        // INDEX.md is not a shelf even if present under shelves/
+        std::fs::write(pack.join("shelves/INDEX.md"), "# Shelves\n").unwrap();
+        store.reload().unwrap();
+        assert!(!store.list_shelves().iter().any(|s| s.eq_ignore_ascii_case("INDEX")));
+    }
+
+    #[test]
+    fn nested_and_flat_and_legacy_dual_read_together() {
+        let (_dir, pack) = empty_pack();
+        std::fs::create_dir_all(pack.join("shelves/acme/preferences")).unwrap();
+        std::fs::create_dir_all(pack.join("shelves/work")).unwrap();
+        std::fs::create_dir_all(pack.join("routines")).unwrap();
+
+        let nested = Note {
+            id: "note_nested".into(),
+            title: "Nested".into(),
+            shelf: "acme/preferences".into(),
+            tags: vec![],
+            created: "2026-01-01T00:00:00.000Z".into(),
+            updated: "2026-01-01T00:00:00.000Z".into(),
+            body: "nested".into(),
+            path: "shelves/acme/preferences/nested.md".into(),
+        };
+        let flat = Note {
+            id: "note_flat".into(),
+            title: "Flat".into(),
+            shelf: "work".into(),
+            tags: vec![],
+            created: "2026-01-01T00:00:00.000Z".into(),
+            updated: "2026-01-01T00:00:00.000Z".into(),
+            body: "flat".into(),
+            path: "shelves/work/flat.md".into(),
+        };
+        let legacy = Note {
+            id: "note_legacy".into(),
+            title: "Legacy".into(),
+            shelf: "routines".into(),
+            tags: vec![],
+            created: "2026-01-01T00:00:00.000Z".into(),
+            updated: "2026-01-01T00:00:00.000Z".into(),
+            body: "legacy".into(),
+            path: "routines/legacy.md".into(),
+        };
+        std::fs::write(pack.join(&nested.path), serialize_note(&nested)).unwrap();
+        std::fs::write(pack.join(&flat.path), serialize_note(&flat)).unwrap();
+        std::fs::write(pack.join(&legacy.path), serialize_note(&legacy)).unwrap();
+        std::fs::write(pack.join("shelves/INDEX.md"), "# index\n").unwrap();
+
+        let store = Store::load(pack).unwrap();
+        assert_eq!(store.note_count(), 3);
+        assert_eq!(
+            store.list_shelves(),
+            vec![
+                "acme/preferences".to_string(),
+                "routines".to_string(),
+                "work".to_string()
+            ]
+        );
+        assert_eq!(
+            store.get_note("note_nested").unwrap().path,
+            "shelves/acme/preferences/nested.md"
+        );
     }
 
     #[test]

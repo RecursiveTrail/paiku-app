@@ -792,6 +792,7 @@ impl FileTreePanel {
             let items = [
                 ("Copy Path", sel!(termTreeCopyAbs:)),
                 ("Copy Relative Path", sel!(termTreeCopyRel:)),
+                ("Copy file name", sel!(termTreeCopyName:)),
                 ("Add to Terminal", sel!(termTreeAddToTerminal:)),
                 ("Reveal in Finder", sel!(termTreeReveal:)),
                 ("Open in Browser", sel!(termTreeOpenBrowser:)),
