@@ -4,6 +4,10 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Changed
+
+- Landing pill restored to **Native desk, built in Rust** (dropped Edition 2026).
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
@@ -12,7 +16,7 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ### Changed
 
-- Version **0.5.0**; landing pill **Edition 2026**.
+- Version **0.5.0**.
 - Retired bundled skill **`p-shelves`**. **`p-helper`** owns shelf create/nest (co-located `kb/shelves.md`); **`p-setup`** points there for layout. Landing bundled-skills count is **9**. Default seed writes `p-helper/kb/shelves.md` when missing.
 - Landing **Quick start** section (was How it works): short typical-use steps — choose pack → optional `p-setup` → Open Terminal Folder → use your agent. In-page `#` anchors stay on the landing page (no accidental Capture desk).
 - Capture tab title: landing **Paiku**; desk **Paiku · Capture** (no Personal OS flash).

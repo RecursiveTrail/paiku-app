@@ -314,7 +314,7 @@ export function LandingPage({
           <div className="landingWrap landingHeroInner">
             <p className="landingPill">
               <span className="landingPillDot" aria-hidden="true" />
-              Edition 2026
+              Native desk, built in Rust
             </p>
             <div className="landingHeadline">
               <h1>

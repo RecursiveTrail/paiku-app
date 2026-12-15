@@ -93,7 +93,7 @@ describe("landing page", () => {
     expect(container.querySelector('img[alt*="Paiku window"]')?.getAttribute("alt")).toContain(
       "Paiku window",
     );
-    expect(container.textContent).toContain("Edition 2026");
+    expect(container.textContent).toContain("Native desk, built in Rust");
     expect(container.querySelector('a[href="#quickstart"]')?.textContent).toBe(
       "Quick start"
     );
