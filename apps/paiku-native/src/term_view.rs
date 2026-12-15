@@ -1273,11 +1273,22 @@ fn caret_moves_linear(from: usize, to: usize, app_cursor: bool) -> Vec<u8> {
     arrow(byte, false, false, false, app_cursor).repeat(n)
 }
 
+/// Home / beginning-of-**line** (not Ctrl+A — that is start-of-buffer in many TUIs).
+fn home_bol(app_cursor: bool) -> Vec<u8> {
+    if app_cursor {
+        // Application-cursor keypad Home (xterm).
+        b"\x1bOH".to_vec()
+    } else {
+        // xterm normal Home.
+        b"\x1b[1~".to_vec()
+    }
+}
+
 /// Move caret across hard-newline rows with ↑/↓ (click line switch), then column.
 ///
-/// Do **not** send Ctrl+A — in multiline agent TUIs (agy / Ink) that often means
-/// start-of-buffer or select-all, which yank every click to line 1. Instead:
-/// ← enough to hit BOL (extra lefts are no-ops), then → to the click column.
+/// After a line change: **Home** (BOL on that line) then → to the click column.
+/// Do not spam ← — at column 0, ← walks into the previous line and lands randomly.
+/// Do not send Ctrl+A — agy/Ink often treat it as start-of-buffer / select-all.
 fn caret_moves_grid(
     snap: &VtScreenSnapshot,
     from_row: u16,
@@ -1297,8 +1308,7 @@ fn caret_moves_grid(
             let n = (to_row - from_row) as usize;
             out.extend(arrow(b'B', false, false, false, app_cursor).repeat(n));
         }
-        let left_n = (snap.cols as usize).saturating_add(8);
-        out.extend(arrow(b'D', false, false, false, app_cursor).repeat(left_n));
+        out.extend(home_bol(app_cursor));
         let n = char_span(&line, 0, target);
         if n > 0 {
             out.extend(arrow(b'C', false, false, false, app_cursor).repeat(n));
@@ -3758,6 +3768,10 @@ mod tests {
         assert!(
             !down.contains(&0x01),
             "must not send Ctrl+A (breaks agy multiline); got {down:?}"
+        );
+        assert!(
+            down.windows(4).any(|w| w == b"\x1b[1~") || down.windows(3).any(|w| w == b"\x1bOH"),
+            "after ↓ should Home to BOL then →, got {down:?}"
         );
     }
 

@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.39] - 2026-12-15
+
+### Fixed
+
+- Terminal: after click ↑/↓, use **Home then →** for the column (not ← spam — ← at BOL wraps into the previous line and looked random).
+
 ## [0.4.38] - 2026-12-15
 
 ### Fixed
