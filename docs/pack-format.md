@@ -135,7 +135,7 @@ Each shelf has a `slug`, `name`, `description`, a `color` written as `#` plus si
 4. Add matching entries to `_meta/manifest.json` if hand-authoring. Capture exports regenerate the manifest.
 5. Validate by starting the context server and checking `list_shelves` or `GET /shelves`.
 
-Agents should follow pack skills **`p-shelves`** (layout + owner resolution via `gh` then `git`) and **`p-setup`** (permissioned restructure). The loader supports custom shelves without code changes. The capture desk can also create a custom shelf in the browser. That shelf's slug is the note `shelf` value. Its description and color stay in browser storage and are exported only in the optional `_meta/shelves.json`, not in the notes. Adding a new built-in shelf still follows [development.md](development.md#add-a-default-shelf).
+Agents should follow pack skill **`p-helper`** (save/retrieve + shelf layout / owner resolution via `gh` then `git` in `kb/shelves.md`) and **`p-setup`** (permissioned restructure). The loader supports custom shelves without code changes. The capture desk can also create a custom shelf in the browser. That shelf's slug is the note `shelf` value. Its description and color stay in browser storage and are exported only in the optional `_meta/shelves.json`, not in the notes. Adding a new built-in shelf still follows [development.md](development.md#add-a-default-shelf).
 
 ## Versioning and compatibility
 

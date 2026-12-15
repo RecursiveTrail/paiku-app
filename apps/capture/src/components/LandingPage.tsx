@@ -13,8 +13,7 @@ const BUNDLED_SKILLS = [
   ["p-pm", "Leads one feature: p-dev builds it and p-qa checks it, until that check passes"],
   ["p-dev", "Builds the feature the requirements describe"],
   ["p-qa", "Checks the feature against the requirements and blocks a false done"],
-  ["p-helper", "Saves research and the notes the team should remember"],
-  ["p-shelves", "Creates and nests shelves by org or user and topic"],
+  ["p-helper", "Saves research, creates shelves, and nests notes by org or user and topic"],
   ["p-setup", "Turns a messy Markdown folder into a Paiku pack (with your permission)"],
   ["p-writing-skill", "Writes or edits a skill"],
   ["p-feature-skill", "Keeps research and decisions for one feature"],
@@ -120,20 +119,20 @@ const MCP_BLURB =
 
 const HOW_FLOW = [
   {
-    title: "Open a folder",
-    body: "Paiku shows the file tree, a preview, and a terminal in one window.",
+    title: "Choose a pack",
+    body: "Pick the folder where shelves and skills live (first launch asks you).",
   },
   {
-    title: "Work beside your files",
-    body: "Preview Markdown and code while the shell stays next to the tree.",
+    title: "Run p-setup if you have files",
+    body: "Already have Markdown notes? Ask your agent to follow p-setup — it plans, then waits for your OK.",
   },
   {
-    title: "Run your agents",
-    body: "Claude Code, Cursor, Codex—or any CLI—run in the terminal on that folder.",
+    title: "Open a project in Terminal",
+    body: "File → Open Terminal Folder on the repo you’re working in.",
   },
   {
-    title: "Remember what sticks",
-    body: "Durable notes land in shelves. Ask an agent to follow p-helper when you want that on purpose.",
+    title: "Use your agent there",
+    body: "Claude Code, Cursor, Codex—or any CLI—in the terminal beside that project’s files.",
   },
 ] as const;
 
@@ -283,7 +282,7 @@ export function LandingPage({
           </a>
           <nav className="landingNav" aria-label="Primary">
             <a href="#install">Install</a>
-            <a href="#howitworks">How it works</a>
+            <a href="#quickstart">Quick start</a>
             <a href="#shelves">Shelves</a>
             <a href="#skills">Skills</a>
           </nav>
@@ -315,7 +314,7 @@ export function LandingPage({
           <div className="landingWrap landingHeroInner">
             <p className="landingPill">
               <span className="landingPillDot" aria-hidden="true" />
-              Native desk, built in Rust
+              Edition 2026
             </p>
             <div className="landingHeadline">
               <h1>
@@ -545,12 +544,12 @@ export function LandingPage({
           </div>
         </section>
 
-        <section id="howitworks" className="landingWrap landingHow">
+        <section id="quickstart" className="landingWrap landingHow">
           <div className="landingSectionHead">
-            <h2>How it works</h2>
+            <h2>Quick start</h2>
             <p>
-              One native window: folder, preview, and terminal. Agents do the heavy work beside
-              your files. Notes stay on disk when something should stick.
+              Four short steps: bind a pack, optionally run <code>p-setup</code>, open a project
+              folder, then work with your agent in the terminal.
             </p>
           </div>
           <ol className="landingFlow">
@@ -579,9 +578,8 @@ export function LandingPage({
                 Shelves form around how you work: org or user owners with topics underneath
                 (<code>shelves/&lt;owner&gt;/&lt;topic&gt;/</code>), created when something should
                 stick—not a fixed built-in grid. Ask an agent to follow <code>p-helper</code> to
-                save knowledge, <code>p-shelves</code> for layout and nesting, or{" "}
-                <code>p-setup</code> to turn a messy Markdown dump into a Paiku pack (with your
-                permission).
+                save knowledge and nest shelves, or <code>p-setup</code> to turn a messy Markdown
+                dump into a Paiku pack (with your permission).
               </p>
             </div>
             <div className="landingShelfGrid">
@@ -601,7 +599,7 @@ export function LandingPage({
         <section id="skills" className="landingWrap landingSkillsSection">
           <div className="landingSectionHead">
             <h2>
-              Bundled skills <span className="landingCount">10</span>
+              Bundled skills <span className="landingCount">9</span>
             </h2>
             <p>
               Seeded once. Change or delete them. Ask an agent to follow <code>p-ceo</code> (or
@@ -616,8 +614,8 @@ export function LandingPage({
             <p>
               <code>p-ceo</code> clarifies if needed, splits the work, then{" "}
               <code>p-pm</code> / <code>p-dev</code> / <code>p-qa</code> ship each piece.{" "}
-              <code>p-helper</code> remembers decisions; <code>p-shelves</code> keeps notes nested
-              by owner when you work across orgs.
+              <code>p-helper</code> remembers decisions and keeps notes nested by owner when you
+              work across orgs.
             </p>
           </div>
           <ul className="landingSkills">

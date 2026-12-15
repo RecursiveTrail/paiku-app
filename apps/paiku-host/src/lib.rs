@@ -9,6 +9,7 @@ pub mod fs_write;
 pub mod http;
 pub mod markdown_preview;
 pub mod mcp_connect;
+pub mod onboarding;
 pub mod owner_resolve;
 pub mod pack;
 pub mod paiku_config;
@@ -377,7 +378,6 @@ mod tests {
             "p-pm",
             "p-dev",
             "p-qa",
-            "p-shelves",
             "p-setup",
         ] {
             assert!(
@@ -385,8 +385,9 @@ mod tests {
                 "{slug}/SKILL.md"
             );
         }
+        assert!(pack.join("skills/p-helper/kb/shelves.md").is_file());
         ensure_pack_layout(&pack).unwrap();
-        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 10);
+        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 9);
     }
 
     #[tokio::test]
@@ -414,7 +415,7 @@ mod tests {
         assert!(pack.join("skills/p-ceo/SKILL.md").is_file());
         assert!(pack.join("skills/p-grill/SKILL.md").is_file());
         assert!(pack.join("_meta").is_dir());
-        assert_eq!(host.list_skills().unwrap().len(), 10);
+        assert_eq!(host.list_skills().unwrap().len(), 9);
     }
 
     #[tokio::test]
@@ -446,8 +447,8 @@ mod tests {
         assert!(titles.contains(&"p-pm"), "{titles:?}");
         assert!(titles.contains(&"p-dev"), "{titles:?}");
         assert!(titles.contains(&"p-qa"), "{titles:?}");
-        assert!(titles.contains(&"p-shelves"), "{titles:?}");
         assert!(titles.contains(&"p-setup"), "{titles:?}");
+        assert!(!titles.contains(&"p-shelves"), "{titles:?}");
         // Existing user p-helper is untouched.
         assert_eq!(
             std::fs::read_to_string(pack2.join("skills/p-helper/SKILL.md")).unwrap(),

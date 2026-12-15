@@ -15,7 +15,7 @@ A usable pack looks like:
   _meta/
 ```
 
-Shelf nesting rules: follow **`p-shelves`** (`gh` then `git` for owner). Skill linking matches Paiku banners (Claude / Cursor / Agents skill dirs).
+Shelf nesting / owner resolution (`gh` then `git`): follow **`p-helper`** and its **`kb/shelves.md`**. Skill linking matches Paiku banners (Claude / Cursor / Agents skill dirs).
 
 ## Steps
 

@@ -23,6 +23,8 @@ pub struct DefaultSkill {
     pub description: &'static str,
     pub tags: &'static [&'static str],
     pub body: &'static str,
+    /// Extra files under `skills/<slug>/` (e.g. `kb/shelves.md`). Written only when missing.
+    pub extras: &'static [(&'static str, &'static str)],
 }
 
 pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
@@ -32,13 +34,18 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "Use when writing or editing an agent skill: short, one-job, actionable Markdown.",
         tags: &["paiku", "writing"],
         body: include_str!("../resources/default-skills/p-writing-skill/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-helper",
-        version: 1,
-        description: "Save/retrieve pack context; research for p-ceo/p-pm; write post-feature maintenance notes.",
+        version: 2,
+        description: "Save/retrieve pack context; shelf create/nest layout (see kb/shelves.md); research and maintenance notes.",
         tags: &["paiku", "mcp"],
         body: include_str!("../resources/default-skills/p-helper/SKILL.md"),
+        extras: &[(
+            "kb/shelves.md",
+            include_str!("../resources/default-skills/p-helper/kb/shelves.md"),
+        )],
     },
     DefaultSkill {
         slug: "p-feature-skill",
@@ -46,6 +53,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "Use when starting a feature: scaffold a feature skill with kb/ and run p-ceo / p-pm / p-dev / p-qa.",
         tags: &["paiku", "workflow"],
         body: include_str!("../resources/default-skills/p-feature-skill/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-ceo",
@@ -53,6 +61,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "CEO / Product Owner: take a requirement, run p-grill until it is solid, split it into features, and assign each feature to a PM team of p-dev and p-qa. Read AGENTS.md/CLAUDE.md first.",
         tags: &["paiku", "team", "ceo"],
         body: include_str!("../resources/default-skills/p-ceo/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-grill",
@@ -60,6 +69,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "Clarify vague work with pointed questions until goals, non-goals, and done-when are unambiguous.",
         tags: &["paiku", "team", "clarify"],
         body: include_str!("../resources/default-skills/p-grill/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-pm",
@@ -67,6 +77,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "Feature manager: drive slice to usable PASS; spawn Dev→QA task teams. Project-agnostic; read AGENTS.md/CLAUDE.md first.",
         tags: &["paiku", "team", "pm"],
         body: include_str!("../resources/default-skills/p-pm/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-dev",
@@ -74,6 +85,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "Developer: implement against requirements; hand off to p-qa. Project-agnostic; follow repo coding practices.",
         tags: &["paiku", "team", "dev"],
         body: include_str!("../resources/default-skills/p-dev/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-qa",
@@ -81,13 +93,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "QA: evidence-backed PASS/FAIL vs acceptance; block false done. Project-agnostic; use repo test commands.",
         tags: &["paiku", "team", "qa"],
         body: include_str!("../resources/default-skills/p-qa/SKILL.md"),
-    },
-    DefaultSkill {
-        slug: "p-shelves",
-        version: 1,
-        description: "Shelf layout and nesting: owner/topic paths, gh-then-git owner resolution, INDEX.md, dual-read rules.",
-        tags: &["paiku", "shelves"],
-        body: include_str!("../resources/default-skills/p-shelves/SKILL.md"),
+        extras: &[],
     },
     DefaultSkill {
         slug: "p-setup",
@@ -95,6 +101,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
         description: "Easy pack setup: plan → user permission → restructure into Paiku shelves/skills + indexes and skill links.",
         tags: &["paiku", "setup"],
         body: include_str!("../resources/default-skills/p-setup/SKILL.md"),
+        extras: &[],
     },
 ];
 
@@ -167,23 +174,37 @@ impl SkillsStore {
         let mut written = Vec::new();
         let mut changed = false;
         for default in DEFAULT_SKILLS {
-            if marker.seeded.contains_key(default.slug) {
-                continue;
-            }
             let folder_dir = dir.join(default.slug);
             let flat_file = dir.join(format!("{}.md", default.slug));
-            if fs::symlink_metadata(&folder_dir).is_err()
-                && fs::symlink_metadata(&flat_file).is_err()
-            {
-                fs::create_dir_all(&folder_dir)
-                    .map_err(|e| format!("create {}: {e}", folder_dir.display()))?;
-                let dest = folder_dir.join(SKILL_FILE);
-                fs::write(&dest, serialize_default_skill(default))
-                    .map_err(|e| format!("write {}: {e}", dest.display()))?;
-                written.push(default.slug.to_string());
+            if !marker.seeded.contains_key(default.slug) {
+                if fs::symlink_metadata(&folder_dir).is_err()
+                    && fs::symlink_metadata(&flat_file).is_err()
+                {
+                    fs::create_dir_all(&folder_dir)
+                        .map_err(|e| format!("create {}: {e}", folder_dir.display()))?;
+                    let dest = folder_dir.join(SKILL_FILE);
+                    fs::write(&dest, serialize_default_skill(default))
+                        .map_err(|e| format!("write {}: {e}", dest.display()))?;
+                    written.push(default.slug.to_string());
+                }
+                marker.seeded.insert(default.slug.to_string(), default.version);
+                changed = true;
             }
-            marker.seeded.insert(default.slug.to_string(), default.version);
-            changed = true;
+            // Co-located kb extras: write only when missing (never overwrite user edits).
+            if folder_dir.is_dir() {
+                for (rel, contents) in default.extras {
+                    let dest = folder_dir.join(rel);
+                    if dest.exists() {
+                        continue;
+                    }
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+                    }
+                    fs::write(&dest, contents)
+                        .map_err(|e| format!("write {}: {e}", dest.display()))?;
+                }
+            }
         }
         if changed {
             if let Some(parent) = marker_path.parent() {
@@ -710,7 +731,7 @@ mod tests {
     use super::*;
 
     // Sorted title order (list_skills sorts by title).
-    const DEFAULT_SLUGS: [&str; 10] = [
+    const DEFAULT_SLUGS: [&str; 9] = [
         "p-ceo",
         "p-dev",
         "p-feature-skill",
@@ -719,7 +740,6 @@ mod tests {
         "p-pm",
         "p-qa",
         "p-setup",
-        "p-shelves",
         "p-writing-skill",
     ];
 
@@ -770,17 +790,22 @@ mod tests {
             "127.0.0.1:8787",
             "maintenance",
             "p-ceo",
-            "p-shelves",
+            "kb/shelves.md",
             "p-setup",
         ] {
             assert!(helper.body.contains(needle), "p-helper missing {needle}");
         }
-        let shelves = store.get_skill("skills/p-shelves/SKILL.md").unwrap().unwrap();
+        let shelves_kb = skills_dir.join("p-helper/kb/shelves.md");
+        assert!(shelves_kb.is_file(), "p-helper kb/shelves.md");
+        let shelves_body = fs::read_to_string(&shelves_kb).unwrap();
         for needle in ["gh repo view", "git remote get-url", "owner/topic", "INDEX.md"] {
-            assert!(shelves.body.contains(needle), "p-shelves missing {needle}");
+            assert!(
+                shelves_body.contains(needle),
+                "p-helper kb/shelves.md missing {needle}"
+            );
         }
         let setup = store.get_skill("skills/p-setup/SKILL.md").unwrap().unwrap();
-        for needle in ["permission", "plan", "shelves/", "p-shelves"] {
+        for needle in ["permission", "plan", "shelves/", "p-helper", "kb/shelves.md"] {
             assert!(setup.body.contains(needle), "p-setup missing {needle}");
         }
         let pm = store.get_skill("skills/p-pm/SKILL.md").unwrap().unwrap();
@@ -793,7 +818,7 @@ mod tests {
     fn default_seed_is_idempotent_and_keeps_user_edits() {
         let dir = tempfile::tempdir().unwrap();
         let store = SkillsStore::new(dir.path().to_path_buf());
-        assert_eq!(store.seed_default_skills().unwrap().len(), 10);
+        assert_eq!(store.seed_default_skills().unwrap().len(), 9);
         assert!(dir.path().join("_meta/default-skills.json").is_file());
 
         let helper = store.get_skill("skills/p-helper/SKILL.md").unwrap().unwrap();
@@ -810,7 +835,7 @@ mod tests {
         let after = store.get_skill(&helper.id).unwrap().unwrap();
         assert_eq!(after.body.trim(), "my custom helper");
         assert_eq!(after.path, "skills/p-helper/SKILL.md");
-        assert_eq!(store.list_skills().unwrap().len(), 10);
+        assert_eq!(store.list_skills().unwrap().len(), 9);
     }
 
     #[test]
@@ -821,7 +846,7 @@ mod tests {
         assert!(store.delete_skill("skills/p-writing-skill/SKILL.md").unwrap());
         store.ensure_skills_dir().unwrap();
         assert!(!store.skills_dir().join("p-writing-skill").exists());
-        assert_eq!(store.list_skills().unwrap().len(), 9);
+        assert_eq!(store.list_skills().unwrap().len(), 8);
     }
 
     #[test]
@@ -847,7 +872,6 @@ mod tests {
                 "p-pm",
                 "p-dev",
                 "p-qa",
-                "p-shelves",
                 "p-setup",
             ]
         );

@@ -139,6 +139,14 @@ impl ActionBanner {
         self.copy_status.setStringValue(&NSString::from_str(""));
     }
 
+    /// Retitle the action pills (e.g. migrate "Copy command" vs setup "Copy prompt").
+    pub fn set_action_titles(&self, copy: &str, terminal: &str) {
+        unsafe {
+            self.btn_copy.setTitle(&NSString::from_str(copy));
+            self.btn_terminal.setTitle(&NSString::from_str(terminal));
+        }
+    }
+
     pub fn clear(&mut self) {
         self.visible = false;
         self.command.clear();

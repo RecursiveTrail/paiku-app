@@ -4160,6 +4160,7 @@ for w in info {{
                 let _ = paiku_host::paiku_config::set_pack_path_persisted(&path);
                 let ws = state.workspace_cwd.lock().clone();
                 let report = state.host.auto_link_skills_to_agents(ws.as_deref());
+                let offer_setup = paiku_host::onboarding::take_p_setup_hint();
                 if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
                     if let Some(skills) = slot.as_mut() {
                         skills.refresh_pack_with_report(report);
@@ -4168,12 +4169,18 @@ for w in info {{
                 if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
                     if let Some(shelves) = slot.as_mut() {
                         shelves.on_shown();
+                        if offer_setup {
+                            shelves.offer_setup_hint();
+                        }
                     }
                 }
                 if let Ok(mut slot) = self.ivars().connect.try_borrow_mut() {
                     if let Some(connect) = slot.as_mut() {
                         connect.reload();
                     }
+                }
+                if offer_setup {
+                    self.show_route(Route::Shelves);
                 }
             }
             Err(err) => {

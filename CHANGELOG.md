@@ -4,6 +4,19 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+### Added
+
+- After the **first pack folder bind**, Shelves shows a one-time **Organize this pack** banner recommending `p-setup` (marker `~/.paiku/p-setup-hint-shown`; Copy prompt / Add to Terminal).
+
+### Changed
+
+- Version **0.5.0**; landing pill **Edition 2026**.
+- Retired bundled skill **`p-shelves`**. **`p-helper`** owns shelf create/nest (co-located `kb/shelves.md`); **`p-setup`** points there for layout. Landing bundled-skills count is **9**. Default seed writes `p-helper/kb/shelves.md` when missing.
+- Landing **Quick start** section (was How it works): short typical-use steps — choose pack → optional `p-setup` → Open Terminal Folder → use your agent. In-page `#` anchors stay on the landing page (no accidental Capture desk).
+- Capture tab title: landing **Paiku**; desk **Paiku · Capture** (no Personal OS flash).
+
 ## [0.4.39] - 2026-12-15
 
 ### Fixed

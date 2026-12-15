@@ -93,9 +93,9 @@ describe("landing page", () => {
     expect(container.querySelector('img[alt*="Paiku window"]')?.getAttribute("alt")).toContain(
       "Paiku window",
     );
-    expect(container.textContent).toContain("Native desk, built in Rust");
-    expect(container.querySelector('a[href="#howitworks"]')?.textContent).toBe(
-      "How it works"
+    expect(container.textContent).toContain("Edition 2026");
+    expect(container.querySelector('a[href="#quickstart"]')?.textContent).toBe(
+      "Quick start"
     );
     expect(container.querySelector('a[href="#shelves"]')?.textContent).toBe("Shelves");
     expect(container.querySelector('a[href="#skills"]')?.textContent).toBe("Skills");
@@ -117,18 +117,20 @@ describe("landing page", () => {
     );
     expect(container.textContent).not.toContain("PAIKU_VERSION");
     expect(container.textContent).not.toContain("install-paiku-linux");
-    expect(container.textContent).toContain("Remember what sticks");
-    expect(container.textContent).toContain("Work beside your files");
+    expect(container.textContent).toContain("Choose a pack");
+    expect(container.textContent).toContain("Run p-setup if you have files");
+    expect(container.textContent).toContain("Open a project in Terminal");
+    expect(container.textContent).toContain("Use your agent there");
     expect(container.textContent).toContain("Agents don’t share memory");
     expect(container.textContent).toContain("not a fixed built-in grid");
     expect(container.textContent).toContain("p-helper");
-    expect(container.textContent).toContain("p-shelves");
+    expect(container.textContent).not.toContain("p-shelves");
     expect(container.textContent).toContain("p-setup");
     expect(container.textContent).toContain("shelves/recursivetrail/preferences/");
     expect(container.textContent).toContain("p-ceo");
     expect(container.textContent).toContain("p-feature-skill");
     expect(container.textContent).toContain("Bundled skills");
-    expect(container.querySelector(".landingCount")?.textContent).toBe("10");
+    expect(container.querySelector(".landingCount")?.textContent).toBe("9");
     expect(container.textContent).toContain("Optional search tools");
     expect(container.textContent).toContain("leave it off");
     expect(container.textContent).not.toContain("Search on");

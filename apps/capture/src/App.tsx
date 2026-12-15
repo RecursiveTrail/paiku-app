@@ -95,7 +95,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.title = route.view === "landing" ? "Paiku" : "Personal OS";
+    document.title = route.view === "landing" ? "Paiku" : "Paiku · Capture";
   }, [route.view]);
 
   useEffect(() => {

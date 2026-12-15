@@ -1,6 +1,6 @@
 //! Save-time owner slug helpers for nested shelves (`shelves/<owner>/<topic>/`).
 //!
-//! Resolution order (documented in `p-shelves`; agents run these against the
+//! Resolution order (documented in `p-helper` `kb/shelves.md`; agents run these against the
 //! Open Terminal Folder cwd — host does **not** create empty owner dirs on Open):
 //! 1. Prefer `gh`: `gh repo view --json owner --jq .owner.login`
 //! 2. Fallback `git`: `git remote get-url origin`, then [`parse_github_owner_from_remote_url`]
@@ -115,7 +115,7 @@ Browse notes in this pack. Shelves may be **flat** (`preferences/note.md`) or **
 | Nested | `owner/topic` | `shelves/<owner>/<topic>/*.md` |
 | Legacy | `preferences` | `<pack>/preferences/*.md` (still readable) |
 
-- Agents: follow **`p-shelves`** for create/layout and owner resolution (`gh` then `git`).
+- Agents: follow **`p-helper`** (and `kb/shelves.md`) for create/layout and owner resolution (`gh` then `git`).
 - Restructure a messy folder with **`p-setup`** (plan → your permission → moves).
 - This file is a TOC — not a shelf. Do not put notes here.
 ";
@@ -128,7 +128,7 @@ Pack skills live under `skills/<slug>/SKILL.md` (optional co-located docs such a
 
 - Open a skill folder, then read `SKILL.md`.
 - Paiku auto-links pack skills into Claude / Cursor / Agents skill dirs; repair with **`p-setup`** when linking fails.
-- Shelf layout rules: **`p-shelves`**. Save/retrieve knowledge: **`p-helper`** (defers nesting to `p-shelves`).
+- Save/retrieve and shelf layout: **`p-helper`** (`kb/shelves.md` for nesting / owner rules).
 - This file is a TOC — not a skill.
 ";
 

@@ -11,6 +11,7 @@ use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect};
 use paiku_host::store::SHELVES_DIR;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,6 +20,8 @@ pub struct ShelvesController {
     browse: PackBrowseController,
     banner: ActionBanner,
     state: Arc<AppState>,
+    /// One-time first-pack `p-setup` banner (cleared when migration wins or user copies).
+    setup_hint_active: Cell<bool>,
 }
 
 impl ShelvesController {
@@ -49,10 +52,11 @@ impl ShelvesController {
             browse,
             banner,
             state,
+            setup_hint_active: Cell::new(false),
         };
         let soft = get_preset("paiku-soft");
         me.apply_theme(soft, soft);
-        me.refresh_migration_banner();
+        me.refresh_banner();
         me.relayout();
         me
     }
@@ -93,13 +97,22 @@ impl ShelvesController {
     pub fn on_shown(&mut self) {
         let root = self.state.host.pack_path().map(|p| p.join(SHELVES_DIR));
         self.browse.set_root_path(root);
-        self.refresh_migration_banner();
+        self.refresh_banner();
         self.relayout();
     }
 
-    fn refresh_migration_banner(&mut self) {
+    /// Show the first-pack organize banner (caller should have taken the HOME marker).
+    pub fn offer_setup_hint(&mut self) {
+        self.setup_hint_active.set(true);
+        self.refresh_banner();
+        self.relayout();
+    }
+
+    fn refresh_banner(&mut self) {
         if let Some(mig) = self.state.host.legacy_shelf_migration() {
+            self.setup_hint_active.set(false);
             let list = mig.slugs.join(", ");
+            self.banner.set_action_titles("Copy command", "Add to Terminal");
             self.banner.set_content(
                 "Legacy top-level shelves found (dual-read active)",
                 &format!(
@@ -107,13 +120,24 @@ impl ShelvesController {
                 ),
                 &mig.command,
             );
+        } else if self.setup_hint_active.get() {
+            self.banner.set_action_titles("Copy prompt", "Add to Terminal");
+            self.banner.set_content(
+                "Organize this pack",
+                "Already have Markdown or notes here? Ask an agent to follow p-setup — it plans first, then waits for your OK.",
+                paiku_host::onboarding::P_SETUP_HINT_PROMPT,
+            );
         } else {
             self.banner.clear();
         }
     }
 
     pub fn copy_migrate_command(&self) -> bool {
-        self.banner.copy_command()
+        let ok = self.banner.copy_command();
+        if ok && self.setup_hint_active.get() {
+            self.setup_hint_active.set(false);
+        }
+        ok
     }
 
     pub fn migrate_command_text(&self) -> String {
