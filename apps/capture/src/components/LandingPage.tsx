@@ -346,8 +346,9 @@ export function LandingPage({
                 </button>
               </div>
               <p className="landingInstallNote">
-                Installs the latest build for this Mac. Other platforms and older versions are on
-                the{" "}
+                Installs the latest build for this Mac. Builds are ad-hoc signed (not Apple
+                notarized); the install script clears Gatekeeper quarantine. Other platforms and
+                older versions are on the{" "}
                 <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
                   releases page
                 </a>
