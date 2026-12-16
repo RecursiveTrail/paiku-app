@@ -43,7 +43,11 @@ pub const CONTENT_SEARCH_MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Whether a directory name should be skipped while walking a workspace.
 pub fn should_skip_dir_name(name: &str) -> bool {
-    SKIP_DIR_NAMES.contains(&name) || name.starts_with("._")
+    // `*-target` covers custom Cargo dirs (`.paiku-native-target`,
+    // `personal-os-desktop-target`) that are not the plain name `target`.
+    SKIP_DIR_NAMES.contains(&name)
+        || name.starts_with("._")
+        || name.ends_with("-target")
 }
 
 /// Top-level pack dirs hidden from the Shelves explorer (`skills/` belongs to Skills;
@@ -364,6 +368,106 @@ pub fn index_workspace_files(root: &Path, max: usize) -> Vec<String> {
     out
 }
 
+/// Normalize a workspace-relative scope string (`/` separators, no leading/trailing `/`).
+/// Empty after trim means whole-tree (caller should treat as `None`).
+pub fn normalize_quick_open_scope(scope: &str) -> String {
+    scope
+        .trim()
+        .trim_matches('/')
+        .replace('\\', "/")
+}
+
+/// True when `rel_path` (workspace-relative) lies under `scope` with a `/` boundary
+/// so `app` does not match `apps/...`.
+pub fn path_under_quick_open_scope(rel_path: &str, scope: &str) -> bool {
+    let scope = normalize_quick_open_scope(scope);
+    if scope.is_empty() {
+        return true;
+    }
+    let path = rel_path.replace('\\', "/");
+    path == scope || path.starts_with(&format!("{scope}/"))
+}
+
+/// Keep indexed paths under an optional scope. `None` / empty scope = all paths.
+pub fn filter_paths_under_quick_open_scope<'a>(
+    paths: &'a [String],
+    scope: Option<&str>,
+) -> Vec<&'a str> {
+    let Some(raw) = scope else {
+        return paths.iter().map(|p| p.as_str()).collect();
+    };
+    let scope = normalize_quick_open_scope(raw);
+    if scope.is_empty() {
+        return paths.iter().map(|p| p.as_str()).collect();
+    }
+    paths
+        .iter()
+        .filter(|p| path_under_quick_open_scope(p, &scope))
+        .map(|p| p.as_str())
+        .collect()
+}
+
+/// Result of choosing a directory as the Go to File search scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickOpenScopePick {
+    /// Chosen path is outside the Terminal folder (ignore).
+    Rejected,
+    /// Chosen path is the Terminal root itself → clear scope.
+    WholeRoot,
+    /// Descendant directory; value is workspace-relative with `/` separators.
+    Subdir(String),
+}
+
+/// Classify a directory pick against the Open Terminal Folder root (symlink-aware
+/// via canonicalize, consistent with the indexer).
+pub fn classify_quick_open_scope_pick(workspace_root: &Path, chosen: &Path) -> QuickOpenScopePick {
+    let Ok(root) = workspace_root.canonicalize() else {
+        return QuickOpenScopePick::Rejected;
+    };
+    let Ok(pick) = chosen.canonicalize() else {
+        return QuickOpenScopePick::Rejected;
+    };
+    if !pick.is_dir() {
+        return QuickOpenScopePick::Rejected;
+    }
+    if pick == root {
+        return QuickOpenScopePick::WholeRoot;
+    }
+    if !pick.starts_with(&root) {
+        return QuickOpenScopePick::Rejected;
+    }
+    match pick.strip_prefix(&root) {
+        Ok(rel) => {
+            let s = rel.to_string_lossy().replace('\\', "/");
+            if s.is_empty() {
+                QuickOpenScopePick::WholeRoot
+            } else {
+                QuickOpenScopePick::Subdir(s)
+            }
+        }
+        Err(_) => QuickOpenScopePick::Rejected,
+    }
+}
+
+/// Prefix a content-hit path (relative to a scoped search root) so it is
+/// Terminal-root-relative again.
+pub fn remap_content_hit_under_scope(hit: ContentHit, scope: &str) -> ContentHit {
+    let scope = normalize_quick_open_scope(scope);
+    if scope.is_empty() {
+        return hit;
+    }
+    let rel = hit.path.trim_start_matches('/');
+    ContentHit {
+        path: if rel.is_empty() {
+            scope
+        } else {
+            format!("{scope}/{rel}")
+        },
+        line: hit.line,
+        preview: hit.preview,
+    }
+}
+
 /// Case-insensitive substring match, falling back to simple fuzzy (chars in order).
 /// A trimmed query shorter than 2 characters returns no paths.
 pub fn filter_quick_open_paths<'a>(
@@ -610,6 +714,18 @@ mod tests {
         fs::write(dir.path().join("node_modules").join("pkg.js"), "x").unwrap();
         fs::create_dir(dir.path().join("target")).unwrap();
         fs::write(dir.path().join("target").join("debug"), "x").unwrap();
+        fs::create_dir(dir.path().join(".paiku-native-target")).unwrap();
+        fs::write(
+            dir.path().join(".paiku-native-target").join("debug"),
+            "x",
+        )
+        .unwrap();
+        fs::create_dir(dir.path().join("personal-os-desktop-target")).unwrap();
+        fs::write(
+            dir.path().join("personal-os-desktop-target").join("out"),
+            "x",
+        )
+        .unwrap();
 
         let indexed = index_workspace_files(dir.path(), QUICK_OPEN_INDEX_CAP);
         assert!(indexed.iter().any(|p| p == "README.md"));
@@ -617,6 +733,8 @@ mod tests {
         assert!(!indexed.iter().any(|p| p.contains(".git")));
         assert!(!indexed.iter().any(|p| p.contains("node_modules")));
         assert!(!indexed.iter().any(|p| p.contains("target")));
+        assert!(!indexed.iter().any(|p| p.contains(".paiku-native-target")));
+        assert!(!indexed.iter().any(|p| p.contains("personal-os-desktop-target")));
         assert!(!indexed.iter().any(|p| p.contains(".DS_Store")));
 
         let capped = index_workspace_files(dir.path(), 1);
@@ -791,5 +909,130 @@ mod tests {
         let capped =
             search_workspace_contents(dir.path(), "alpha", 1, CONTENT_SEARCH_MAX_FILE_BYTES);
         assert_eq!(capped.len(), 1, "max_hits must stop early");
+    }
+
+    #[test]
+    fn scope_prefix_uses_path_boundary() {
+        assert!(path_under_quick_open_scope("apps/paiku-native/src/main.rs", "apps/paiku-native"));
+        assert!(path_under_quick_open_scope("apps/paiku-native", "apps/paiku-native"));
+        assert!(!path_under_quick_open_scope("apps/paiku-native-extra/x.rs", "apps/paiku-native"));
+        assert!(!path_under_quick_open_scope("apps/other/x.rs", "apps/paiku-native"));
+        // `app` must not match `apps/...`
+        assert!(!path_under_quick_open_scope("apps/paiku-native/x.rs", "app"));
+        assert!(path_under_quick_open_scope("app/main.rs", "app"));
+        assert!(path_under_quick_open_scope("any/path.rs", ""));
+        assert!(path_under_quick_open_scope("any/path.rs", "  /  "));
+    }
+
+    #[test]
+    fn filter_paths_under_scope_keeps_boundary() {
+        let paths = vec![
+            "app/main.rs".into(),
+            "apps/paiku-native/src/a.rs".into(),
+            "apps/paiku-host/src/b.rs".into(),
+            "docs/readme.md".into(),
+        ];
+        let scoped = filter_paths_under_quick_open_scope(&paths, Some("apps/paiku-native"));
+        assert_eq!(scoped, vec!["apps/paiku-native/src/a.rs"]);
+
+        let app = filter_paths_under_quick_open_scope(&paths, Some("app"));
+        assert_eq!(app, vec!["app/main.rs"]);
+
+        let all = filter_paths_under_quick_open_scope(&paths, None);
+        assert_eq!(all.len(), 4);
+        let empty = filter_paths_under_quick_open_scope(&paths, Some(""));
+        assert_eq!(empty.len(), 4);
+    }
+
+    #[test]
+    fn classify_scope_pick_containment() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("apps/paiku-native")).unwrap();
+        fs::create_dir_all(root.path().join("apps/other")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+
+        assert_eq!(
+            classify_quick_open_scope_pick(root.path(), root.path()),
+            QuickOpenScopePick::WholeRoot
+        );
+        assert_eq!(
+            classify_quick_open_scope_pick(root.path(), &root.path().join("apps/paiku-native")),
+            QuickOpenScopePick::Subdir("apps/paiku-native".into())
+        );
+        assert_eq!(
+            classify_quick_open_scope_pick(root.path(), outside.path()),
+            QuickOpenScopePick::Rejected
+        );
+        // A file is not a valid scope folder.
+        fs::write(root.path().join("apps/paiku-native/x.rs"), "x").unwrap();
+        assert_eq!(
+            classify_quick_open_scope_pick(
+                root.path(),
+                &root.path().join("apps/paiku-native/x.rs")
+            ),
+            QuickOpenScopePick::Rejected
+        );
+    }
+
+    #[test]
+    fn remap_content_hit_prefixes_scope() {
+        let hit = ContentHit {
+            path: "src/main.rs".into(),
+            line: 3,
+            preview: "fn main".into(),
+        };
+        let remapped = remap_content_hit_under_scope(hit, "apps/paiku-native");
+        assert_eq!(remapped.path, "apps/paiku-native/src/main.rs");
+        assert_eq!(remapped.line, 3);
+
+        let at_root = ContentHit {
+            path: "Cargo.toml".into(),
+            line: 1,
+            preview: "[package]".into(),
+        };
+        assert_eq!(
+            remap_content_hit_under_scope(at_root, "apps/paiku-native").path,
+            "apps/paiku-native/Cargo.toml"
+        );
+    }
+
+    #[test]
+    fn content_search_under_subdir_remaps_to_workspace_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("apps/paiku-native/src")).unwrap();
+        fs::create_dir_all(dir.path().join("apps/other/src")).unwrap();
+        fs::write(
+            dir.path().join("apps/paiku-native/src/lib.rs"),
+            "fn scoped_marker() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("apps/other/src/lib.rs"),
+            "fn scoped_marker() {}\n",
+        )
+        .unwrap();
+
+        let scope = "apps/paiku-native";
+        let search_root = dir.path().join(scope);
+        let hits = search_workspace_contents(
+            &search_root,
+            "scoped_marker",
+            CONTENT_SEARCH_MAX_HITS,
+            CONTENT_SEARCH_MAX_FILE_BYTES,
+        );
+        let remapped: Vec<_> = hits
+            .into_iter()
+            .map(|h| remap_content_hit_under_scope(h, scope))
+            .collect();
+        assert!(
+            remapped
+                .iter()
+                .any(|h| h.path == "apps/paiku-native/src/lib.rs"),
+            "expected remapped path, got {remapped:?}"
+        );
+        assert!(
+            !remapped.iter().any(|h| h.path.contains("apps/other")),
+            "must not include outside-scope hits"
+        );
     }
 }

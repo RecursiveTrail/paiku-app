@@ -2,8 +2,9 @@
 //!
 //! Warm path index: show panel + focus immediately; reuse in-memory paths; refresh off
 //! the main thread. Content mode: bounded async substring scan (same ignore rules).
-//! Modal UX parity (2026-12-14): regions match `design/command-p-search-modal.html`
-//! (header / search / list / footer) within AppKit; Files|Content mode kept from P1.
+//! Folder chip opens a directory sheet to narrow Files/Content to a subdir (in-memory
+//! scope; Open/Clear/Reload reset). Modal UX parity (2026-12-14): regions match
+//! `design/command-p-search-modal.html`; Files|Content mode kept from P1.
 
 use crate::ui::actions::wire_button;
 use crate::ui::fonts::{mono_font, ui_font, ui_font_bold};
@@ -12,20 +13,24 @@ use crate::ui::tokens;
 use crate::ui::widgets::{
     apply_symbol_icon, label, paint_card, paint_cream, paint_rgb, primary_button, rounded_button,
 };
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSButton, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSPanel, NSScrollView, NSTextAlignment, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSView, NSWindow, NSWindowStyleMask,
+    NSEventModifierFlags, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPanel, NSScrollView,
+    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWindow,
+    NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
 use paiku_host::workspace_fs::{
-    filter_quick_open_paths, index_workspace_files, search_workspace_contents, ContentHit,
-    QuickOpenPathIndex, CONTENT_SEARCH_MAX_FILE_BYTES, CONTENT_SEARCH_MAX_HITS,
-    CONTENT_SEARCH_MIN_CHARS, QUICK_OPEN_INDEX_CAP, QUICK_OPEN_INDEX_MAX_AGE, QUICK_OPEN_SHOW_CAP,
+    classify_quick_open_scope_pick, filter_paths_under_quick_open_scope, filter_quick_open_paths,
+    index_workspace_files, remap_content_hit_under_scope, search_workspace_contents, ContentHit,
+    QuickOpenPathIndex, QuickOpenScopePick, CONTENT_SEARCH_MAX_FILE_BYTES,
+    CONTENT_SEARCH_MAX_HITS, CONTENT_SEARCH_MIN_CHARS, QUICK_OPEN_INDEX_CAP,
+    QUICK_OPEN_INDEX_MAX_AGE, QUICK_OPEN_SHOW_CAP,
 };
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -95,6 +100,16 @@ fn single_line(field: &NSTextField) {
     unsafe {
         let _: () = msg_send![field, setLineBreakMode: 4usize];
         let _: () = msg_send![field, setUsesSingleLineMode: true];
+    }
+}
+
+/// Middle-ellipsis single line for the folder chip (NSLineBreakByTruncatingMiddle = 5).
+fn chip_single_line_middle(btn: &NSButton) {
+    unsafe {
+        let cell: Option<Retained<AnyObject>> = msg_send![btn, cell];
+        if let Some(cell) = cell {
+            let _: () = msg_send![&*cell, setLineBreakMode: 5usize];
+        }
     }
 }
 
@@ -181,6 +196,15 @@ define_class!(
                 }
             }
         }
+
+        #[unsafe(method(quickOpenPickScope:))]
+        fn quick_open_pick_scope(&self, _sender: Option<&AnyObject>) {
+            if let Some(ptr) = self.ivars().owner.get() {
+                unsafe {
+                    (*ptr).present_scope_sheet();
+                }
+            }
+        }
     }
 );
 
@@ -196,7 +220,7 @@ impl QuickOpenBridge {
 pub struct QuickOpenController {
     panel: Retained<NSPanel>,
     search: Retained<NSTextField>,
-    folder_chip: Retained<NSTextField>,
+    folder_chip: Retained<NSButton>,
     section_heading: Retained<NSTextField>,
     section_hint: Retained<NSTextField>,
     empty: Retained<NSTextField>,
@@ -222,6 +246,10 @@ pub struct QuickOpenController {
     content_gen: AtomicU64,
     /// Workspace root for the open panel (cloned for background work).
     active_root: RefCell<Option<PathBuf>>,
+    /// Optional workspace-relative search scope (`None` = whole Terminal folder).
+    search_scope: RefCell<Option<String>>,
+    /// True while the subdir scope sheet is up (key monitor must not steal Esc).
+    scope_sheet_open: Cell<bool>,
     event_monitor: Cell<Option<*mut AnyObject>>,
     target: Cell<Option<*const AnyObject>>,
     mtm: MainThreadMarker,
@@ -274,20 +302,32 @@ impl QuickOpenController {
                 NSSize::new(72.0, 22.0),
             ),
         );
-        let folder_chip = label(
+        let folder_chip = rounded_button(
             mtm,
             "",
             NSRect::new(
                 NSPoint::new(PANEL_W - pad - 160.0, PANEL_H - 34.0),
-                NSSize::new(160.0, 20.0),
+                NSSize::new(160.0, 22.0),
             ),
         );
-        {
+        unsafe {
             folder_chip.setFont(Some(&mono_font(tokens::font_small())));
-            folder_chip.setTextColor(Some(&muted()));
+            folder_chip.setContentTintColor(Some(&muted()));
             folder_chip.setAlignment(NSTextAlignment::Right);
+            let _: () = msg_send![&*folder_chip, setToolTip: &*NSString::from_str("Search in folder…")];
+            // Quiet hover affordance: soft fill so the chip reads as a control.
+            paint_card(
+                folder_chip.as_ref(),
+                Rgb {
+                    r: tokens::CREAM_R,
+                    g: tokens::CREAM_G,
+                    b: tokens::CREAM_B,
+                },
+                outline(),
+                6.0,
+            );
         }
-        single_line(&folder_chip);
+        chip_single_line_middle(&folder_chip);
 
         // Search row with SF search icon (decorative ⌘P omitted — opener stays ⌘P via menu).
         let search_icon = rounded_button(
@@ -467,6 +507,8 @@ impl QuickOpenController {
             btn_mode_path.setAction(Some(sel!(quickOpenModePath:)));
             btn_mode_content.setTarget(Some(&*bridge));
             btn_mode_content.setAction(Some(sel!(quickOpenModeContent:)));
+            folder_chip.setTarget(Some(&*bridge));
+            folder_chip.setAction(Some(sel!(quickOpenPickScope:)));
         }
 
         Self {
@@ -493,6 +535,8 @@ impl QuickOpenController {
             index_gen: AtomicU64::new(0),
             content_gen: AtomicU64::new(0),
             active_root: RefCell::new(None),
+            search_scope: RefCell::new(None),
+            scope_sheet_open: Cell::new(false),
             event_monitor: Cell::new(None),
             target: Cell::new(None),
             mtm,
@@ -514,6 +558,7 @@ impl QuickOpenController {
 
     /// Drop / refresh path cache when Open Terminal Folder, Clear, or Reload changes the root.
     pub fn notify_workspace(&self, cwd: Option<&Path>) {
+        self.clear_search_scope();
         self.path_index
             .borrow_mut()
             .invalidate_for_root_change(cwd);
@@ -522,15 +567,35 @@ impl QuickOpenController {
         } else {
             *self.indexed.borrow_mut() = Vec::new();
         }
+        if self.is_visible() {
+            self.update_folder_chip(cwd);
+            self.refilter();
+        }
     }
 
     /// Force refresh (Reload folder) even when the root is unchanged.
     pub fn invalidate_and_refresh(&self, cwd: Option<&Path>) {
+        self.clear_search_scope();
         self.path_index.borrow_mut().clear();
         *self.indexed.borrow_mut() = Vec::new();
         if let Some(root) = cwd {
             self.prefetch_index(root);
         }
+        if self.is_visible() {
+            self.update_folder_chip(cwd);
+            self.refilter();
+        }
+    }
+
+    fn clear_search_scope(&self) {
+        *self.search_scope.borrow_mut() = None;
+    }
+
+    fn apply_search_scope(&self, scope: Option<String>) {
+        *self.search_scope.borrow_mut() = scope.filter(|s| !s.is_empty());
+        self.update_folder_chip(self.active_root.borrow().as_deref());
+        // FR7: refilter warm index only — no full re-walk.
+        self.refilter();
     }
 
     /// Background warm walk so the next ⌘P is not on the critical path.
@@ -664,17 +729,107 @@ impl QuickOpenController {
     }
 
     fn update_folder_chip(&self, cwd: Option<&Path>) {
-        match folder_basename(cwd) {
-            Some(name) => {
+        match cwd {
+            Some(root) => {
+                let label = match self.search_scope.borrow().as_deref() {
+                    Some(scope) if !scope.is_empty() => scope.to_string(),
+                    _ => folder_basename(Some(root)).unwrap_or_else(|| "folder".into()),
+                };
                 self.folder_chip
-                    .setStringValue(&NSString::from_str(&name));
+                    .setTitle(&NSString::from_str(&label));
                 self.folder_chip.setHidden(false);
+                unsafe {
+                    let _: () = msg_send![&*self.folder_chip, setEnabled: true];
+                }
             }
             None => {
-                self.folder_chip.setStringValue(&NSString::from_str(""));
+                self.folder_chip.setTitle(&NSString::from_str(""));
                 self.folder_chip.setHidden(true);
+                unsafe {
+                    let _: () = msg_send![&*self.folder_chip, setEnabled: false];
+                }
             }
         }
+    }
+
+    /// Directory sheet to pick a subdir scope (FR2/FR3). Never `runModal`.
+    fn present_scope_sheet(&self) {
+        if self.scope_sheet_open.get() {
+            return;
+        }
+        let Some(root) = self.active_root.borrow().clone() else {
+            return;
+        };
+        if !root.is_dir() {
+            return;
+        }
+        let start = match self.search_scope.borrow().as_deref() {
+            Some(scope) if !scope.is_empty() => {
+                let joined = root.join(scope);
+                if joined.is_dir() {
+                    joined
+                } else {
+                    root.clone()
+                }
+            }
+            _ => root.clone(),
+        };
+
+        let mtm = self.mtm;
+        let panel = unsafe { NSOpenPanel::openPanel(mtm) };
+        unsafe {
+            panel.setCanChooseFiles(false);
+            panel.setCanChooseDirectories(true);
+            panel.setAllowsMultipleSelection(false);
+            panel.setCanCreateDirectories(false);
+            panel.setTitle(Some(&NSString::from_str("Search in Folder")));
+            panel.setPrompt(Some(&NSString::from_str("Choose")));
+            let message = NSString::from_str("Narrow Go to File to a folder inside the Terminal folder.");
+            let _: () = msg_send![&*panel, setMessage: &*message];
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&start.display().to_string()));
+            let _: () = msg_send![&*panel, setDirectoryURL: &*url];
+        }
+
+        self.scope_sheet_open.set(true);
+        let owner = self as *const QuickOpenController as usize;
+        let root_for_cb = root.clone();
+        let panel_retained = panel.clone();
+        let sheet_parent = self.panel.clone();
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            let ctrl = unsafe { &*(owner as *const QuickOpenController) };
+            ctrl.scope_sheet_open.set(false);
+            unsafe {
+                let _: () = msg_send![&*panel_retained, orderOut: std::ptr::null::<AnyObject>()];
+            }
+            if response == NSModalResponseOK {
+                let path = panel_retained
+                    .URL()
+                    .and_then(|url| url.path())
+                    .map(|p| PathBuf::from(p.to_string()));
+                if let Some(path) = path {
+                    match classify_quick_open_scope_pick(&root_for_cb, &path) {
+                        QuickOpenScopePick::WholeRoot => {
+                            ctrl.apply_search_scope(None);
+                        }
+                        QuickOpenScopePick::Subdir(rel) => {
+                            ctrl.apply_search_scope(Some(rel));
+                        }
+                        QuickOpenScopePick::Rejected => {
+                            // Keep prior scope (AC7).
+                        }
+                    }
+                }
+            }
+            // Cancel → prior scope unchanged (AC4). Restore search focus either way.
+            unsafe {
+                let _accepted = ctrl
+                    .panel
+                    .makeFirstResponder(Some(ctrl.search.as_ref()));
+            }
+            let _ = &sheet_parent;
+        });
+        // Sheet on the Go to File panel so it stays above Terminal and Esc cancels the sheet.
+        panel.beginSheetModalForWindow_completionHandler(&self.panel, &handler);
     }
 
     fn update_section_labels(&self, heading: &str, hint: &str) {
@@ -882,7 +1037,13 @@ impl QuickOpenController {
     fn refilter_paths(&self) {
         let query = self.search.stringValue().to_string();
         let indexed = self.indexed.borrow();
-        let hits: Vec<String> = filter_quick_open_paths(&indexed, &query, QUICK_OPEN_SHOW_CAP)
+        let scope = self.search_scope.borrow().clone();
+        // FR4: warm index stays Terminal-root keyed; filter to scope before query match.
+        let scoped: Vec<String> = filter_paths_under_quick_open_scope(&indexed, scope.as_deref())
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect();
+        let hits: Vec<String> = filter_quick_open_paths(&scoped, &query, QUICK_OPEN_SHOW_CAP)
             .into_iter()
             .map(|s| s.to_string())
             .collect();
@@ -890,7 +1051,9 @@ impl QuickOpenController {
         let indexing = !no_workspace && indexed.is_empty();
         drop(indexed);
         let trimmed = query.trim().chars().count();
-        let folder = folder_basename(self.active_root.borrow().as_deref());
+        let folder_label = scope
+            .clone()
+            .or_else(|| folder_basename(self.active_root.borrow().as_deref()));
         let empty_msg = if no_workspace {
             self.update_section_labels("Matches", "");
             "Open a Terminal folder first".to_string()
@@ -909,12 +1072,10 @@ impl QuickOpenController {
             );
             "Type at least 2 characters".to_string()
         } else if hits.is_empty() {
-            let n = hits.len();
-            let _ = n;
             self.update_section_labels("Matches", "0 files");
             if indexing {
                 "Indexing…".to_string()
-            } else if let Some(name) = folder {
+            } else if let Some(name) = folder_label {
                 format!("No matching files in {name}")
             } else {
                 "No matching files".to_string()
@@ -958,6 +1119,12 @@ impl QuickOpenController {
         let Some(root) = self.active_root.borrow().clone() else {
             return;
         };
+        let scope = self.search_scope.borrow().clone();
+        // FR5: walk only the scoped absolute path; remap hits to Terminal-root-relative.
+        let search_root = match scope.as_deref() {
+            Some(s) if !s.is_empty() => root.join(s),
+            _ => root.clone(),
+        };
         self.update_section_labels("Content", "Searching…");
         self.apply_empty_msg("Searching…");
         *self.content_hits.borrow_mut() = Vec::new();
@@ -966,12 +1133,18 @@ impl QuickOpenController {
         let q = query.trim().to_string();
         let owner = self as *const QuickOpenController as usize;
         std::thread::spawn(move || {
-            let hits = search_workspace_contents(
-                &root,
+            let mut hits = search_workspace_contents(
+                &search_root,
                 &q,
                 CONTENT_SEARCH_MAX_HITS,
                 CONTENT_SEARCH_MAX_FILE_BYTES,
             );
+            if let Some(s) = scope.as_deref().filter(|s| !s.is_empty()) {
+                hits = hits
+                    .into_iter()
+                    .map(|h| remap_content_hit_under_scope(h, s))
+                    .collect();
+            }
             DispatchQueue::main().exec_async(move || {
                 let ctrl = unsafe { &*(owner as *const QuickOpenController) };
                 if ctrl.content_gen.load(Ordering::SeqCst) != gen {
@@ -1057,8 +1230,11 @@ impl QuickOpenController {
             return;
         }
         let row_count = rows.len();
-        let content_h = (row_count as f64 * list_row_h()).max(list_row_h());
         let width = PANEL_W - 2.0 * tokens::SPACE_3;
+        // At least as tall as the scroll clip — short docs sit at the bottom of
+        // NSScrollView otherwise (same pattern as session_picker).
+        let list_h = PANEL_H - LIST_TOP_PAD - FOOTER_H;
+        let content_h = (row_count as f64 * list_row_h()).max(list_h);
         unsafe {
             self.list_host.setFrame(NSRect::new(
                 NSPoint::new(0.0, 0.0),
@@ -1171,6 +1347,10 @@ impl QuickOpenController {
                     if ctrl.is_null() {
                         return event.as_ptr();
                     }
+                    // While the scope sheet is up, let AppKit own Esc/keys (AC4).
+                    if (*ctrl).scope_sheet_open.get() {
+                        return event.as_ptr();
+                    }
                     let key = ev
                         .charactersIgnoringModifiers()
                         .map(|s| s.to_string())
@@ -1272,6 +1452,10 @@ mod tests {
             "Content",
             "Open",
             "Cancel",
+            "Search in folder…",
+            "Search in Folder",
+            "Choose",
+            "Narrow Go to File to a folder inside the Terminal folder.",
         ] {
             let lower = s.to_lowercase();
             assert!(!lower.contains("claude"), "{s}");
